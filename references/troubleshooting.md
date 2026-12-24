@@ -1,0 +1,45 @@
+# 故障排查速查表
+
+| 症状 | 可能原因 | 修复 |
+|---|---|---|
+| T3 里 Provider 显示未连接 / 一直 `Checking...` | 进程被沙箱环境污染；或刚改完 settings 未触发探测 | 用 `Start-T3-Clean.cmd` 重启 T3；把 `settings.json` 里该 Provider `enabled` 切 `false` 再切 `true` 触发重探；查看 `home/logs/server.trace.ndjson` 与 `caches/<id>.json` |
+| Provider 探测超时或报 `Authentication required` | T3 从沙箱终端启动，继承 `CODEBUDDY_*` / `HTTP_PROXY` / `NODE_OPTIONS` / `BASH_ENV`；或 WorkBuddy 读到了本体 token | 用 `tools/launch-t3-clean.mjs` 启动 T3；确认 launcher 过滤了这些变量并注入隔离 `USERPROFILE`；测试脚本用最小干净 env |
+| `setProxy` / `instanceof URL` 异常 | 进程带 `HTTP_PROXY` 运行 axios 的 codebuddy | 启动器删除 `HTTP(S)_PROXY|ALL_PROXY`；本地服务设 `NO_PROXY=127.0.0.1,localhost` |
+| 子进程退出码 5、`reg.exe` 失败 | 沙箱黑名单拦截系统调用 | 通过 `explorer.exe` / `launch-t3-clean.mjs` 脱离沙箱进程树运行 |
+| 豆包 `-32602 Product name is required` | ACP `initialize` 没传 `clientInfo.name` | 用 T3（会传）或测试客户端补 `clientInfo:{name:"t3-test",version:"1"}` |
+| 豆包扫码二维码很快失效 / 登录失败 | 二维码约 2 分钟过期；用微信扫无效 | 用 `Login-Doubao.cmd`（自动刷新二维码），用豆包 App 或飞书 App 扫 |
+| WorkBuddy 国内版登录成功但 T3 仍 `Authentication required` | token 写到了共享全局路径（`AppData\Local\CodeBuddyExtension\...`）或启动器未隔离 `USERPROFILE`；或测试进程带 `CODEBUDDY_*` 污染 | 确保 `codebuddy-edition-launcher.mjs` 设置隔离 `USERPROFILE`；`Login-WorkBuddy.cmd` 重新登录；测试脚本用干净 env |
+| WorkBuddy AI 国际版 `session/prompt` 卡在 `model_requesting` 60s+ | 默认 `auto` / `hy4.1-flash` 在国际站渠道慢/卡 | T3 模型下拉显式选 `deepseek-v4.1-flash` |
+| WorkBuddy AI 报 `403 custom_model_auth` | 选了 `custom-local:*` 本地自定义渠道模型但隔离 profile 无 Key | 改选官方模型（`deepseek-v4.1-flash`） |
+| WorkBuddy 报 `Invalid token` / 无法登录 | 登录凭据过期（`expiresAt`） | 双击 `Login-WorkBuddy.cmd` / `Login-WorkBuddyAI.cmd` 重登 |
+| TeleAgent 报「请先打开 TeleAgent 桌面版重新登录」 | `auth.json` 的 JWT `exp` 已过期，或 `.oscrypt-key` 缺失/不匹配 | 打开 TeleAgent 桌面版登录刷新 token；重跑 `extract-teleagent-key.py` 或 `deploy.mjs`；重启 T3 |
+| TeleAgent 回复中混入用户提问/重复/漏字 | 用了 `message.part.updated` 快照发 chunk | 只把 `message.part.delta`（`field==="text"`）发 `agent_message_chunk`，并按 assistant 消息 ID 过滤（模板已实现） |
+| TeleAgent 内核启动即退出或报 missing required path env | 未用 stdin 二进制帧传 env，或缺 `XDG_*`/`SUPER_AGENT_*` 必填路径变量 | 按 `references/provider-protocols.md` 的 env 清单与 `4字节BE长度+JSON` 帧传参 |
+| dsh 发消息报 `Invalid token` | 默认模型是 `deepseek-official`（本机 `DEEPSEEK_API_KEY` 失效） | 用 `dsh-acp-launcher.mjs` 自动切 `["deepseek-account","deepseek-flash"]`；在 T3 下拉避开「DeepSeek API / deepseek-official」分组 |
+| dsh 选 Magpie 模型报错 | 本地 Magpie 网关 `127.0.0.1:3425` 未运行 | 启动 Magpie 桌面版；或改选 `deepseek-account` 官方账号直连模型 |
+| dsh 模型下拉为空/只有 default | 启动器 `session/new` 拦截逻辑异常或 DSH 版本变化 | 直接运行 `dsh acp` 检查 `session/new` 返回的 `configOptions`；确认 `dsh-acp-launcher.mjs` 已渲染最新路径 |
+| 小浣熊报 `403 当前账号无权访问该模型或接口` | 账号被平台禁用（`/model_catalog` 返回 `COMMON_USER_DISABLED`）或选了未开通/已下架模型 | 打开小浣熊桌面版换正常账号重登（刷新 `.box-agent\config\auth.json`）后重启 T3；模型选当前目录里存在的（如 `sn-sensenova-6-9-flash`） |
+| 小浣熊模型列表是旧的 / 缺新模型 | 桌面版登录后 `model-profiles.json` 更新但 T3 缓存未刷新 | 包装器会自动读取最新 profile；在 T3 里把 raccoon `enabled` 切 false/true 触发重探或重启 T3 |
+| 小浣熊 `session/set_model` 返回 -32601 | box-agent 不支持该方法 | 由 `raccoon-acp-launcher.mjs` 拦截并在 `session/prompt._meta.llm_binding` 注入所选模型（不要直接改 T3 配置直连 exe） |
+| DevEco 返回 `temporarily suspended due to multiple anomalous usage records` | 华为账号被平台风控封停 | 换未封禁华为号：`deveco providers logout deveco` → `Login-DevEco.cmd` 重登；或等解封；平时保持 `enabled:false` |
+| 改完 `settings.json` T3 没反应 | 同内容重写不触发 watcher | 改一处内容（切换 `enabled`）或重启 T3；确认 `T3CODE_HOME` 指向正确目录 |
+| `t3` 命令找不到或报连不上 server | 未设置 `T3CODE_HOME` 或 T3 桌面端未运行 | `setx T3CODE_HOME "E:\T3Code\home"` 并重开终端；先启动 T3 桌面端 |
+| 用户 T3 侧栏看不到自己的项目（如 `duodao`） | T3 侧栏主列表是线程列表，项目名下 0 线程时不显示 | 侧栏 `Projects` 下拉筛选该项目，在其中新建第一个线程 |
+| 测试后残留测试项目/线程 | 未清理 | `t3 project remove <id> --force`（官方命令，删除项目及其全部线程）；同时删除临时工作目录与测试脚本 |
+| 残留 TeleAgent/box-agent/dsh 子进程 | 启动器退出未杀进程树 | 启动器退出时执行 `taskkill /F /T /PID <childPid>`；手动排查用 PowerShell `Get-CimInstance Win32_Process` 按命令行过滤，勿误杀用户桌面端进程 |
+
+## 验证命令片段
+
+```bash
+# 查看 T3 服务运行信息
+cat "E:/T3Code/home/userdata/server-runtime.json"
+
+# 查看 Provider 探测缓存
+python -c "import json; d=json.load(open(r'E:\T3Code\home\caches\teleagent.json', encoding='utf-8')); print(d['status'], [m['slug'] for m in d.get('models', [])])"
+
+# 查看活动项目（SQLite 只读）
+python -c "import sqlite3; c=sqlite3.connect('file:E:/T3Code/home/userdata/statev2.sqlite?mode=ro', uri=True); print(list(c.execute('select project_id,title from projection_projects where deleted_at is null')))"
+
+# 查残留 Provider 进程（PowerShell）
+# Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'TeleAgent|box-agent-acp|dsh-acp-launcher' } | Select ProcessId,ParentProcessId,CommandLine
+```

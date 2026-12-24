@@ -1,0 +1,81 @@
+# t3-agent-team-deploy
+
+把本机已安装的多个 AI Agent 软件接入 **T3 Code** 作为 ACP Provider，一键搭建可并行、可委派、支持 Git Worktree 隔离的多 Agent 团队。
+
+> 本仓库同时是一个 **WorkBuddy Skill**（根目录含 `SKILL.md`）。克隆到 `%USERPROFILE%\.workbuddy-ai\skills\t3-agent-team-deploy` 后，WorkBuddy / 其他 Agent 可通过技能名 `t3-agent-team-deploy` 直接调用。
+
+## 支持接入的 Agent
+
+| Provider ID | 显示名 | 接入方式 | 登录说明 |
+|---|---|---|---|
+| `zcode` | ZCode (GLM) | 桥接 `zcode.cjs` | 复用 ZCode 桌面版登录 |
+| `doubao` | 豆包 Doubao | 原生 `doubao.exe acp serve` | `Login-Doubao.cmd` 用豆包/飞书 App 扫码 |
+| `workbuddy` | WorkBuddy (国内版) | `codebuddy.exe --acp` + 隔离启动器 | `Login-WorkBuddy.cmd`（workbuddy.cn） |
+| `workbuddyai` | WorkBuddy AI (国际版) | 同上（`ai` 参数） | `Login-WorkBuddyAI.cmd`（workbuddy.ai） |
+| `teleagent` | TeleAgent (星辰) | 自写 ACP ↔ Go 内核 HTTP/SSE 桥 | 自动解密桌面版 token，无需重登 |
+| `dsh` | DeepSeek Harness (dsh) | 包装原生 `dsh acp` | 复用 `DSH_HOME` 登录；自动切可用默认模型 |
+| `raccoon` | 商汤小浣熊 (Raccoon) | 包装官方 `box-agent-acp.exe` | 复用 `.box-agent` 登录态 |
+| `deveco` | DevEco Code (鸿蒙) | 原生 `deveco.exe acp` | `Login-DevEco.cmd` 登录华为 ID（默认停用） |
+
+## 在别的电脑上一键部署
+
+前置条件：Windows 10/11 x64、Node.js >= 20、已安装对应 Agent 桌面端/CLI（缺失的会被跳过；T3 Code 缺失时脚本会尝试自动下载安装）。
+
+### 方式 1：克隆为 Skill 后运行（推荐）
+
+```bat
+git clone https://github.com/cuddlesgiggles/t3-agent-team-deploy.git "%USERPROFILE%\.workbuddy-ai\skills\t3-agent-team-deploy"
+node "%USERPROFILE%\.workbuddy-ai\skills\t3-agent-team-deploy\scripts\deploy.mjs" --t3-dir "E:\T3Code" --install-missing --launch --verify
+```
+
+### 方式 2：直接下载 zip 解压后运行
+
+从 GitHub Releases 下载 `t3-agent-team-deploy.zip` 解压到任意目录，然后执行：
+
+```bat
+node "<解压目录>\scripts\deploy.mjs" --t3-dir "E:\T3Code" --install-missing --launch --verify
+```
+
+### 常用参数
+
+| 参数 | 作用 |
+|---|---|
+| `--t3-dir <dir>` | 部署目录，默认 `E:\T3Code` |
+| `--only zcode,doubao,...` / `--skip id` | 只部署/跳过指定 Provider |
+| `--install-missing` | 自动 `npm i -g` 补装 dsh / 豆包 CLI；自动下载 CodeBuddy 二进制 |
+| `--dry-run` | 只预演检测与计划，不写文件 |
+| `--no-download-t3` | 禁止自动下载 T3 Code |
+| `--launch` | 部署后以干净环境启动 T3 桌面端 |
+| `--no-verify` / `--smoke-test` | 跳过状态校验 / 追加真实 T3 线程冒烟测试（自动清理） |
+| `--no-set-env` | 不设置用户环境变量 `T3CODE_HOME` |
+| `--json` | 输出机器可读摘要 |
+
+## 部署后
+
+1. 需要登录的 Agent：双击 `T3_DIR` 下对应 `Login-*.cmd` 完成登录（不要在沙箱 AI 终端里直接拉起）。
+2. 双击 `Start-T3-Clean.cmd` 启动 T3（**必须用干净环境启动**，避免沙箱 `CODEBUDDY_*` / `HTTP_PROXY` / `NODE_OPTIONS` 污染）。
+3. 等 T3 自动探测完成，查看 `T3_DIR/home/caches/<provider>.json` 中 `status: "ready"` 与模型列表。
+4. 命令行并行示例（在 cmd / 终端中执行）：
+
+```bat
+set T3CODE_HOME=E:\T3Code\home
+t3 project add "D:\your-repo"
+t3 thread start "D:\your-repo" "任务说明" --provider teleagent --model chat-pro --worktree main --branch task-ta --wait
+t3 thread start "D:\your-repo" "任务说明" --provider dsh --model '["deepseek-account","deepseek-flash"]' --worktree main --branch task-dsh --wait
+t3 thread start "D:\your-repo" "任务说明" --provider raccoon --model sn-sensenova-6-9-flash --worktree main --branch task-rcc --wait
+```
+
+## 目录说明
+
+- `SKILL.md`：Agent 技能入口（触发条件、部署流程、纪律、Provider 矩阵）。
+- `scripts/deploy.mjs`：一键检测 + 安装 + 渲染 + 写入 `settings.json` + 校验 + 冒烟测试。
+- `scripts/extract-teleagent-key.py`：Windows DPAPI 提取 TeleAgent OSCrypt 密钥。
+- `scripts/templates/`：桥接器/启动器/登录脚本模板（`{{T3_DIR}}` 等占位符由 deploy 渲染）。
+- `assets/`：WorkBuddy 双版本产品端点快照。
+- `references/`：架构说明、各 Provider 协议逆向笔记、故障排查表。
+
+## 说明与注意
+
+- 仓库不包含任何账号令牌/密钥；所有登录态均在目标机器本地复用或由用户扫码/登录生成。
+- 若 Provider 返回 403 / `user disabled` / `suspended`（如小浣熊 `COMMON_USER_DISABLED`、DevEco 华为号封停、DeepSeek 环境变量 Key 失效），属于对应账号被平台限制，请在对应桌面版换号重登或申诉。
+- 测试项目/线程请用 `t3 project remove <id> --force` 清理，避免污染用户自己的项目。

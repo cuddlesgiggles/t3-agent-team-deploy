@@ -1,0 +1,836 @@
+#!/usr/bin/env node
+// T3 Code Agent Team one-click deployer.
+// Detects T3 Code + locally installed AI agent apps, installs bridges/launchers,
+// writes T3 providerInstances settings and login scripts, and verifies readiness.
+//
+// Usage:
+//   node deploy.mjs [--t3-dir E:\T3Code] [--only zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco]
+//                   [--skip id,id] [--home C:\Users\you] [--dry-run] [--no-download-t3]
+//                   [--install-missing] [--no-set-env] [--launch] [--no-verify] [--smoke-test] [--json]
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SKILL_ROOT = path.resolve(__dirname, '..');
+const TEMPLATE_DIR = path.join(__dirname, 'templates');
+const ASSET_DIR = path.join(SKILL_ROOT, 'assets');
+
+const ALL_PROVIDERS = ['zcode', 'doubao', 'workbuddy', 'workbuddyai', 'teleagent', 'dsh', 'raccoon', 'deveco'];
+const DISPLAY_NAMES = {
+  zcode: 'ZCode (GLM)',
+  doubao: '豆包 Doubao',
+  workbuddy: 'WorkBuddy (国内版)',
+  workbuddyai: 'WorkBuddy AI (国际版)',
+  teleagent: 'TeleAgent (星辰)',
+  dsh: 'DeepSeek Harness (dsh)',
+  raccoon: '商汤小浣熊 (Raccoon)',
+  deveco: 'DevEco Code (鸿蒙)',
+};
+
+function parseArgs(argv) {
+  const a = {
+    t3Dir: process.env.T3CODE_DEPLOY_DIR || 'E:\\T3Code',
+    only: null,
+    skip: [],
+    home: process.env.USERPROFILE || os.homedir(),
+    dryRun: false,
+    downloadT3: true,
+    installMissing: false,
+    setEnv: true,
+    launch: false,
+    verify: true,
+    smokeTest: false,
+    json: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = () => argv[++i];
+    if (arg === '--t3-dir') a.t3Dir = next();
+    else if (arg === '--only') a.only = next().split(',').map((s) => s.trim()).filter(Boolean);
+    else if (arg === '--skip') a.skip = next().split(',').map((s) => s.trim()).filter(Boolean);
+    else if (arg === '--home') a.home = next();
+    else if (arg === '--dry-run') a.dryRun = true;
+    else if (arg === '--no-download-t3') a.downloadT3 = false;
+    else if (arg === '--install-missing') a.installMissing = true;
+    else if (arg === '--no-set-env') a.setEnv = false;
+    else if (arg === '--launch') a.launch = true;
+    else if (arg === '--no-verify') a.verify = false;
+    else if (arg === '--smoke-test') a.smokeTest = true;
+    else if (arg === '--json') a.json = true;
+    else if (arg === '--help' || arg === '-h') {
+      console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 11).join('\n'));
+      process.exit(0);
+    } else {
+      console.error('Unknown argument:', arg);
+      process.exit(2);
+    }
+  }
+  return a;
+}
+
+const args = parseArgs(process.argv.slice(2));
+const HOME = path.resolve(args.home);
+const T3_DIR = path.resolve(args.t3Dir);
+const T3_HOME = path.join(T3_DIR, 'home');
+const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
+const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
+const USER = process.env.USERNAME || path.basename(HOME) || 'user';
+
+const toFwd = (p) => String(p).replace(/\\/g, '/');
+const toWin = (p) => String(p).replace(/\//g, '\\');
+const exists = (p) => { try { return fs.existsSync(p); } catch { return false; } };
+const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+const ensureDir = (p) => fs.mkdirSync(p, { recursive: true });
+const log = (...a) => { if (!args.json) console.log(...a); };
+const warn = (...a) => { if (!args.json) console.warn(...a); };
+
+const summary = {
+  t3Dir: T3_DIR,
+  t3Home: T3_HOME,
+  nodeExe: null,
+  t3AppExe: null,
+  providers: {},
+  written: [],
+  warnings: [],
+};
+
+function addWarning(msg) {
+  summary.warnings.push(msg);
+  warn('[warn] ' + msg);
+}
+
+function runCapture(cmd, cmdArgs, opts = {}) {
+  try {
+    const r = spawnSync(cmd, cmdArgs, { encoding: 'utf8', windowsHide: true, timeout: 180000, ...opts });
+    return { ok: r.status === 0, status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+  } catch (e) {
+    return { ok: false, status: -1, stdout: '', stderr: String(e.message || e) };
+  }
+}
+
+function whereExe(name) {
+  const r = runCapture('where.exe', [name]);
+  if (!r.ok) return null;
+  const first = r.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+  return first || null;
+}
+
+async function downloadFile(url, dest, headers = {}) {
+  ensureDir(path.dirname(dest));
+  const res = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(30 * 60 * 1000) });
+  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} for ${url}`);
+  const tmp = dest + '.part';
+  await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmp));
+  fs.renameSync(tmp, dest);
+  return dest;
+}
+
+function extractArchive(archive, destDir) {
+  ensureDir(destDir);
+  const tarExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+  const r = runCapture(tarExe, ['-xf', archive, '-C', destDir]);
+  if (r.ok) return true;
+  const ps = runCapture('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `Expand-Archive -LiteralPath '${archive.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`]);
+  return ps.ok;
+}
+
+function findExecutableRecursive(dir, matcher, maxDepth = 2) {
+  if (!exists(dir)) return null;
+  const walk = (d, depth) => {
+    let entries;
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return null; }
+    for (const e of entries) {
+      const full = path.join(d, e.name);
+      if (e.isFile() && matcher(e.name, full)) return full;
+    }
+    if (depth <= 0) return null;
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        const hit = walk(path.join(d, e.name), depth - 1);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  return walk(dir, maxDepth);
+}
+
+// ---------------- T3 Code detection / installation ----------------
+
+function detectT3App() {
+  const candidates = [
+    path.join(T3_DIR, 'app'),
+    path.join(LOCALAPPDATA, 'Programs', 'T3 Code (Beta)'),
+    path.join(LOCALAPPDATA, 'Programs', 't3-code'),
+    path.join(LOCALAPPDATA, 'Programs', 'T3 Code'),
+  ];
+  for (const dir of candidates) {
+    const exe = findExecutableRecursive(dir, (name) => /^T3.*\.exe$/i.test(name) && !/uninstall/i.test(name), 1);
+    if (exe) return exe;
+  }
+  return null;
+}
+
+function detectT3Cli() {
+  const versionsDir = path.join(T3_HOME, 'runtime', 'versions');
+  if (exists(versionsDir)) {
+    const vers = fs.readdirSync(versionsDir)
+      .filter((v) => isFile(path.join(versionsDir, v, 't3.exe')))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    if (vers.length) return path.join(versionsDir, vers[0], 't3.exe');
+  }
+  const shim = path.join(T3_DIR, 'bin', 't3.cmd');
+  if (isFile(shim)) {
+    const txt = fs.readFileSync(shim, 'utf8');
+    const m = txt.match(/"([^"]*t3\.exe)"/i);
+    if (m && isFile(m[1])) return m[1];
+  }
+  const w = whereExe('t3');
+  if (w && isFile(w)) return w;
+  return null;
+}
+
+async function downloadT3() {
+  log('[T3] Downloading latest T3 Code release from GitHub...');
+  const apiRes = await fetch('https://api.github.com/repos/pingdotgg/t3code/releases/latest', {
+    headers: { 'User-Agent': 't3-agent-team-deploy', Accept: 'application/vnd.github+json' },
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!apiRes.ok) throw new Error(`GitHub API HTTP ${apiRes.status}`);
+  const release = await apiRes.json();
+  const version = String(release.tag_name || '').replace(/^v/, '');
+  const assets = release.assets || [];
+  const downloadsDir = path.join(T3_DIR, 'downloads');
+  ensureDir(downloadsDir);
+
+  // 1) CLI zip -> home/runtime/versions/<version>/t3.exe
+  if (!detectT3Cli()) {
+    const cliAsset = assets.find((a) => /^t3-.*win32-x64\.zip$/i.test(a.name));
+    if (cliAsset) {
+      const zipPath = path.join(downloadsDir, cliAsset.name);
+      if (!isFile(zipPath)) await downloadFile(cliAsset.browser_download_url, zipPath, { 'User-Agent': 't3-agent-team-deploy' });
+      const targetDir = path.join(T3_HOME, 'runtime', 'versions', version);
+      const staging = path.join(downloadsDir, 't3-cli-staging-' + Date.now());
+      ensureDir(staging);
+      if (extractArchive(zipPath, staging)) {
+        const t3exe = findExecutableRecursive(staging, (n) => /^t3\.exe$/i.test(n), 2);
+        if (t3exe) {
+          ensureDir(targetDir);
+          const srcRoot = path.dirname(t3exe);
+          fs.cpSync(srcRoot, targetDir, { recursive: true, force: true });
+          ensureDir(path.join(T3_DIR, 'bin'));
+          fs.writeFileSync(path.join(T3_DIR, 'bin', 't3.cmd'),
+            `@echo off\r\n"${toWin(path.join(targetDir, 't3.exe'))}" %*\r\n`, 'utf8');
+          log(`[T3] CLI installed: ${path.join(targetDir, 't3.exe')}`);
+        }
+      }
+      try { fs.rmSync(staging, { recursive: true, force: true }); } catch {}
+    }
+  }
+
+  // 2) Desktop installer -> install to T3_DIR/app
+  if (!detectT3App()) {
+    const desktopAsset = assets.find((a) => /^T3-Code-.*(x64|win32-x64).*\.exe$/i.test(a.name))
+      || assets.find((a) => /^T3-Code-.*\.exe$/i.test(a.name));
+    if (desktopAsset) {
+      const instPath = path.join(downloadsDir, desktopAsset.name);
+      if (!isFile(instPath)) {
+        log('[T3] Downloading desktop installer (large, please wait): ' + desktopAsset.name);
+        await downloadFile(desktopAsset.browser_download_url, instPath, { 'User-Agent': 't3-agent-team-deploy' });
+      }
+      log('[T3] Running desktop installer silently...');
+      const appDir = path.join(T3_DIR, 'app');
+      const r = spawnSync(instPath, ['/S', `/D=${appDir}`], { stdio: 'ignore', windowsHide: true, timeout: 15 * 60 * 1000 });
+      if (!detectT3App()) {
+        addWarning(`T3 桌面端静默安装未完成（exit=${r.status}）。请手动运行安装包安装到 ${appDir}：${instPath}`);
+      } else {
+        log('[T3] Desktop installed: ' + detectT3App());
+      }
+    } else {
+      addWarning('未在 GitHub release 中找到 T3 桌面安装包，请手动安装 T3 Code 后重跑本脚本。');
+    }
+  }
+}
+
+function ensureRuntimeNode() {
+  const target = path.join(T3_DIR, 'runtime', 'node.exe');
+  if (isFile(target)) { summary.nodeExe = target; return target; }
+  // Copy current node executable (must be node >= 20)
+  const cur = process.execPath;
+  const ver = process.versions.node || '0';
+  if (cur && isFile(cur) && /node\.exe$/i.test(cur) && parseInt(ver.split('.')[0], 10) >= 20) {
+    ensureDir(path.dirname(target));
+    fs.copyFileSync(cur, target);
+    summary.nodeExe = target;
+    return target;
+  }
+  throw new Error('需要 Node.js >= 20 来创建 runtime/node.exe，请先用 node >= 20 运行本脚本。');
+}
+
+// ---------------- Agent detection ----------------
+
+function detectZCode() {
+  const dirs = [
+    'D:\\ZCode', 'E:\\ZCode', 'C:\\Program Files\\ZCode', 'C:\\Program Files (x86)\\ZCode',
+    path.join(LOCALAPPDATA, 'Programs', 'ZCode'), path.join(LOCALAPPDATA, 'ZCode'),
+  ];
+  for (const d of dirs) {
+    if (isFile(path.join(d, 'resources', 'glm', 'zcode.cjs'))) return d;
+  }
+  return null;
+}
+
+function detectDoubao() {
+  const candidates = [
+    path.join(LOCALAPPDATA, 'doubao_cli', 'app', 'current', 'doubao.exe'),
+    path.join(LOCALAPPDATA, 'doubao_cli', 'app', 'doubao.exe'),
+  ];
+  for (const c of candidates) if (isFile(c)) return c;
+  const w = whereExe('doubao');
+  return w && /\.exe$/i.test(w) ? w : null;
+}
+
+function detectWorkBuddy(variant) {
+  const exeName = variant === 'ai' ? 'WorkBuddyAI.exe' : 'WorkBuddy.exe';
+  const roots = variant === 'ai'
+    ? ['D:\\WorkBuddyAI', 'E:\\WorkBuddyAI', 'C:\\Program Files\\WorkBuddyAI', 'C:\\Program Files (x86)\\WorkBuddyAI', path.join(LOCALAPPDATA, 'Programs', 'WorkBuddyAI')]
+    : ['D:\\workbuddy', 'E:\\workbuddy', 'C:\\Program Files\\WorkBuddy', 'C:\\Program Files (x86)\\WorkBuddy', path.join(LOCALAPPDATA, 'Programs', 'WorkBuddy')];
+  for (const root of roots) {
+    if (isFile(path.join(root, exeName))) return { root, exe: path.join(root, exeName) };
+    const nested = findExecutableRecursive(root, (n) => n.toLowerCase() === exeName.toLowerCase(), 2);
+    if (nested) return { root, exe: nested };
+  }
+  const w = whereExe(exeName.replace(/\.exe$/i, ''));
+  return w && isFile(w) ? { root: path.dirname(w), exe: w } : null;
+}
+
+function detectCodeBuddyExe() {
+  const candidates = [
+    path.join(T3_DIR, 'providers', 'codebuddy', 'codebuddy.exe'),
+    path.join(HOME, '.local', 'bin', 'codebuddy.exe'),
+  ];
+  for (const c of candidates) if (isFile(c)) return c;
+  const w = whereExe('codebuddy');
+  return w && isFile(w) ? w : null;
+}
+
+async function downloadCodeBuddy() {
+  const repo = 'https://acc-1258344699.cos.accelerate.myqcloud.com/@tencent-ai/codebuddy-code/releases';
+  const latestRes = await fetch(`${repo}/latest`, { signal: AbortSignal.timeout(30000) });
+  if (!latestRes.ok) throw new Error(`codebuddy latest HTTP ${latestRes.status}`);
+  const latest = (await latestRes.text()).trim();
+  const zipName = 'codebuddy-code_Windows_x86_64.zip';
+  const zipUrl = `${repo}/download/${latest}/${zipName}`;
+  const downloadsDir = path.join(T3_DIR, 'downloads');
+  const zipPath = path.join(downloadsDir, zipName);
+  log(`[CodeBuddy] Downloading ${latest} ...`);
+  await downloadFile(zipUrl, zipPath);
+  // verify checksum when available
+  try {
+    const csRes = await fetch(`${repo}/download/${latest}/checksums.txt`, { signal: AbortSignal.timeout(20000) });
+    if (csRes.ok) {
+      const txt = await csRes.text();
+      const line = txt.split(/\r?\n/).find((l) => l.trim().endsWith(zipName));
+      const expected = line ? line.trim().split(/\s+/)[0] : null;
+      if (expected) {
+        const actual = crypto.createHash('sha256').update(fs.readFileSync(zipPath)).digest('hex');
+        if (actual !== expected) throw new Error('checksum mismatch');
+        log('[CodeBuddy] checksum OK');
+      }
+    }
+  } catch (e) { addWarning('CodeBuddy checksum verify skipped/failed: ' + e.message); }
+  const destDir = path.join(T3_DIR, 'providers', 'codebuddy');
+  ensureDir(destDir);
+  if (!extractArchive(zipPath, destDir)) throw new Error('failed to extract codebuddy zip');
+  const exe = findExecutableRecursive(destDir, (n) => /^codebuddy\.exe$/i.test(n), 2);
+  if (!exe) throw new Error('codebuddy.exe not found after extraction');
+  if (path.dirname(exe) !== destDir) fs.copyFileSync(exe, path.join(destDir, 'codebuddy.exe'));
+  return path.join(destDir, 'codebuddy.exe');
+}
+
+function detectTeleAgent() {
+  const appDirs = ['D:\\teleagent', 'E:\\teleagent', 'C:\\Program Files\\TeleAgent', path.join(LOCALAPPDATA, 'Programs', 'TeleAgent')];
+  let appDir = null;
+  for (const d of appDirs) {
+    if (isFile(path.join(d, 'resources', 'super-agent-code-win32-x64.tar.gz')) || isFile(path.join(d, 'TeleAgent.exe'))) { appDir = d; break; }
+  }
+  const dataDir = path.join(HOME, '.local', 'share', 'TeleAgent');
+  const configDir = path.join(HOME, '.config', 'TeleAgent');
+  const cacheDir = path.join(HOME, '.cache', 'TeleAgent');
+  if (!appDir && !isFile(path.join(dataDir, 'current-owner.json'))) return null;
+  return { appDir, dataDir, configDir, cacheDir };
+}
+
+function detectDsh() {
+  const candidates = [
+    path.join(APPDATA, 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'),
+    path.join(LOCALAPPDATA, 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'),
+    'C:\\Program Files\\nodejs\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js',
+  ];
+  for (const c of candidates) if (isFile(c)) return { bin: c, home: path.join(HOME, '.dsh') };
+  const w = whereExe('dsh');
+  if (w) {
+    const cmdPath = w.toLowerCase().endsWith('.cmd') ? w : w + '.cmd';
+    if (isFile(cmdPath)) {
+      const txt = fs.readFileSync(cmdPath, 'utf8');
+      const m = txt.match(/"([^"]*node_modules[\\/]@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js)"/i)
+        || txt.match(/([A-Za-z]:\\[^"\r\n]*node_modules\\@deepseek-ai\\dsh\\lib\\bin\.js)/i);
+      if (m && isFile(m[1])) return { bin: m[1], home: path.join(HOME, '.dsh') };
+    }
+  }
+  return null;
+}
+
+function detectRaccoon() {
+  const dirs = [
+    'D:\\raccoon-ai', 'E:\\raccoon-ai', 'C:\\Program Files\\商汤小浣熊', 'C:\\Program Files (x86)\\商汤小浣熊',
+    path.join(LOCALAPPDATA, 'Programs', 'raccoon-ai'), path.join(LOCALAPPDATA, 'Programs', '商汤小浣熊'),
+  ];
+  for (const d of dirs) {
+    const exe = path.join(d, 'resources', 'box-agent-runtime', 'bin', 'box-agent-acp.exe');
+    if (isFile(exe)) return {
+      dir: d,
+      exe,
+      boxHome: path.join(HOME, '.box-agent'),
+      officeDir: path.join(APPDATA, 'office-raccoon'),
+    };
+  }
+  return null;
+}
+
+function detectDevEco() {
+  const p = path.join(HOME, '.local', 'bin', 'deveco.exe');
+  if (isFile(p)) return p;
+  const w = whereExe('deveco');
+  return w && isFile(w) ? w : null;
+}
+
+// ---------------- Template rendering ----------------
+
+function renderTemplate(text, vars) {
+  return text.replace(/\{\{([A-Z0-9_]+)\}\}/g, (m, k) => {
+    if (Object.prototype.hasOwnProperty.call(vars, k)) return String(vars[k]);
+    return m;
+  });
+}
+
+function writeRendered(templateName, destPath, vars) {
+  const src = path.join(TEMPLATE_DIR, templateName);
+  if (!isFile(src)) { addWarning(`missing template: ${templateName}`); return false; }
+  const out = renderTemplate(fs.readFileSync(src, 'utf8'), vars);
+  if (args.dryRun) {
+    log(`[dry-run] would write ${destPath}`);
+    summary.written.push(destPath);
+    return true;
+  }
+  ensureDir(path.dirname(destPath));
+  fs.writeFileSync(destPath, out, 'utf8');
+  summary.written.push(destPath);
+  return true;
+}
+
+// ---------------- Main ----------------
+
+async function main() {
+  log(`== T3 Agent Team Deploy ==`);
+  log(`T3 dir   : ${T3_DIR}`);
+  log(`Home     : ${HOME}`);
+  log(`Providers: ${(args.only || ALL_PROVIDERS.filter((p) => !args.skip.includes(p))).join(', ')}`);
+  if (args.dryRun) log('Mode     : DRY RUN');
+
+  ensureDir(T3_DIR);
+  ensureDir(T3_HOME);
+  ensureDir(path.join(T3_DIR, 'bridges'));
+  ensureDir(path.join(T3_DIR, 'providers'));
+  ensureDir(path.join(T3_DIR, 'providers', 'profiles'));
+  ensureDir(path.join(T3_DIR, 'tools'));
+  ensureDir(path.join(T3_DIR, 'downloads'));
+  ensureDir(path.join(T3_DIR, 'bin'));
+
+  // 1) T3 Code itself
+  let appExe = detectT3App();
+  let cliExe = detectT3Cli();
+  if ((!appExe || !cliExe) && args.downloadT3 && !args.dryRun) {
+    try { await downloadT3(); } catch (e) { addWarning('T3 自动下载失败: ' + e.message); }
+    appExe = detectT3App();
+    cliExe = detectT3Cli();
+  }
+  if (!appExe) addWarning(`未检测到 T3 Code 桌面端（预期 ${path.join(T3_DIR, 'app')}）。可手动安装 T3 Code 到该目录后重跑。`);
+  if (!cliExe) addWarning('未检测到 T3 CLI（t3.exe）。桌面端可用但命令行并行/冒烟测试不可用。');
+  summary.t3AppExe = appExe;
+
+  // 2) Runtime node
+  const nodeExe = ensureRuntimeNode();
+  log(`Node     : ${nodeExe}`);
+
+  // 3) Detect agents
+  const want = (id) => (args.only ? args.only.includes(id) : !args.skip.includes(id));
+  const detected = {};
+
+  if (want('zcode')) {
+    const dir = detectZCode();
+    if (dir) detected.zcode = { dir };
+  }
+  if (want('doubao')) {
+    let exe = detectDoubao();
+    if (!exe && args.installMissing && !args.dryRun) {
+      log('[Doubao] Installing @bytedance/doubao-cli via npm ...');
+      runCapture('npm.cmd', ['install', '-g', '@bytedance/doubao-cli'], { shell: true });
+      exe = detectDoubao();
+    }
+    if (exe) detected.doubao = { exe };
+  }
+  if (want('workbuddy') || want('workbuddyai')) {
+    const wbCn = want('workbuddy') ? detectWorkBuddy('cn') : null;
+    const wbAi = want('workbuddyai') ? detectWorkBuddy('ai') : null;
+    if (wbCn || wbAi) {
+      // Both WorkBuddy editions need the standalone CodeBuddy ACP binary; auto-download if missing.
+      let codebuddy = detectCodeBuddyExe();
+      if (!codebuddy && !args.dryRun) {
+        try {
+          codebuddy = await downloadCodeBuddy();
+        } catch (e) { addWarning('CodeBuddy 下载失败: ' + e.message); }
+      }
+      if (wbCn) detected.workbuddy = { ...wbCn, codebuddy };
+      if (wbAi) detected.workbuddyai = { ...wbAi, codebuddy };
+    }
+  }
+  if (want('teleagent')) {
+    const ta = detectTeleAgent();
+    if (ta) detected.teleagent = ta;
+  }
+  if (want('dsh')) {
+    let dsh = detectDsh();
+    if (!dsh && args.installMissing && !args.dryRun) {
+      log('[DSH] Installing @deepseek-ai/dsh via npm ...');
+      runCapture('npm.cmd', ['install', '-g', '@deepseek-ai/dsh'], { shell: true });
+      dsh = detectDsh();
+    }
+    if (dsh) detected.dsh = dsh;
+  }
+  if (want('raccoon')) {
+    const rc = detectRaccoon();
+    if (rc) detected.raccoon = rc;
+  }
+  if (want('deveco')) {
+    const exe = detectDevEco();
+    if (exe) detected.deveco = { exe };
+  }
+
+  // 4) TeleAgent kernel extraction + key extraction
+  if (detected.teleagent) {
+    const ta = detected.teleagent;
+    const kernelDir = path.join(T3_DIR, 'providers', 'teleagent');
+    const kernelExe = path.join(kernelDir, 'bin', 'TeleAgent.exe');
+    if (!isFile(kernelExe) && ta.appDir && !args.dryRun) {
+      const tgz = path.join(ta.appDir, 'resources', 'super-agent-code-win32-x64.tar.gz');
+      if (isFile(tgz)) {
+        ensureDir(kernelDir);
+        log('[TeleAgent] Unpacking Go kernel from desktop resources ...');
+        const tarExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+        const r = runCapture(tarExe, ['-xzf', tgz, '--strip-components=1', '-C', kernelDir]);
+        if (!r.ok) addWarning('TeleAgent 内核解包失败: ' + (r.stderr || r.stdout));
+      } else {
+        addWarning('未找到 TeleAgent 内核压缩包，请确认已安装 TeleAgent 桌面版。');
+      }
+    }
+    const keyFile = path.join(kernelDir, '.oscrypt-key');
+    if (!isFile(keyFile) && !args.dryRun) {
+      const pyCandidates = [
+        whereExe('python'),
+        path.join(ta.dataDir, 'runtimes', 'python', 'python.exe'),
+        path.join(HOME, '.local', 'bin', 'python3.12.exe'),
+      ].filter(Boolean);
+      let ok = false;
+      for (const py of pyCandidates) {
+        if (!isFile(py)) continue;
+        const r = runCapture(py, [path.join(__dirname, 'extract-teleagent-key.py'), '--teleagent-data', ta.dataDir, '--out', keyFile]);
+        if (r.ok) { log('[TeleAgent] ' + (r.stdout.trim() || 'key extracted')); ok = true; break; }
+        addWarning('TeleAgent key 提取尝试失败: ' + (r.stderr || r.stdout).trim().slice(0, 200));
+      }
+      if (!ok) addWarning('未能提取 TeleAgent 登录密钥（.oscrypt-key）。请先打开 TeleAgent 桌面版完成登录，然后重跑本脚本。');
+    }
+    if (isFile(keyFile)) summary.providers.teleagent = { ...summary.providers.teleagent, keyReady: true };
+  }
+
+  // 5) Render templates + assets
+  const vars = {
+    T3_DIR: toFwd(T3_DIR),
+    HOME: toFwd(HOME),
+    USER,
+    ZCODE_DIR: detected.zcode ? toFwd(detected.zcode.dir) : '',
+    RACCOON_DIR: detected.raccoon ? toFwd(detected.raccoon.dir) : '',
+    BOX_HOME: detected.raccoon ? toFwd(detected.raccoon.boxHome) : '',
+    OFFICE_RACCOON_DIR: detected.raccoon ? toFwd(detected.raccoon.officeDir) : '',
+    DSH_BIN: detected.dsh ? toFwd(detected.dsh.bin) : '',
+    DSH_HOME: detected.dsh ? toFwd(detected.dsh.home) : '',
+    TELEAGENT_APP_DIR: detected.teleagent && detected.teleagent.appDir ? toFwd(detected.teleagent.appDir) : '',
+    TELEAGENT_DATA_DIR: detected.teleagent ? toFwd(detected.teleagent.dataDir) : '',
+    TELEAGENT_CONFIG_DIR: detected.teleagent ? toFwd(detected.teleagent.configDir) : '',
+    TELEAGENT_CACHE_DIR: detected.teleagent ? toFwd(detected.teleagent.cacheDir) : '',
+    DEVECO_EXE: detected.deveco ? toFwd(detected.deveco.exe) : '',
+    DOUBAO_EXE: detected.doubao ? toFwd(detected.doubao.exe) : '',
+    T3_APP_EXE: appExe ? toFwd(appExe) : toFwd(path.join(T3_DIR, 'app', 'T3 Code (Beta).exe')),
+    T3_DIR_WIN: toWin(T3_DIR),
+    NODE_EXE_WIN: toWin(nodeExe),
+    DOUBAO_EXE_WIN: detected.doubao ? toWin(detected.doubao.exe) : '',
+    DEVECO_EXE_WIN: detected.deveco ? toWin(detected.deveco.exe) : '',
+  };
+
+  // bridges & launchers
+  if (detected.zcode) writeRendered('zcode-acp.mjs', path.join(T3_DIR, 'bridges', 'zcode-acp.mjs'), vars);
+  if (detected.teleagent) writeRendered('teleagent-acp.mjs', path.join(T3_DIR, 'bridges', 'teleagent-acp.mjs'), vars);
+  if (detected.workbuddy || detected.workbuddyai) {
+    writeRendered('codebuddy-edition-launcher.mjs', path.join(T3_DIR, 'providers', 'codebuddy-edition-launcher.mjs'), vars);
+    writeRendered('codebuddy-edition-login.mjs', path.join(T3_DIR, 'bridges', 'codebuddy-edition-login.mjs'), vars);
+  }
+  if (detected.dsh) writeRendered('dsh-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'dsh-acp-launcher.mjs'), vars);
+  if (detected.raccoon) writeRendered('raccoon-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'raccoon-acp-launcher.mjs'), vars);
+  if (appExe || args.dryRun) writeRendered('launch-t3-clean.mjs', path.join(T3_DIR, 'tools', 'launch-t3-clean.mjs'), vars);
+
+  // product snapshots for WorkBuddy editions
+  if (detected.workbuddy || detected.workbuddyai) {
+    for (const f of ['workbuddy-cn-product.json', 'workbuddy-ai-product.json']) {
+      const src = path.join(ASSET_DIR, f);
+      const dst = path.join(T3_DIR, 'providers', 'profiles', f);
+      if (isFile(src) && !args.dryRun) {
+        ensureDir(path.dirname(dst));
+        fs.copyFileSync(src, dst);
+        summary.written.push(dst);
+      }
+    }
+  }
+
+  // profile dirs
+  if (!args.dryRun) {
+    for (const d of [
+      'providers/profiles/workbuddy-cn', 'providers/profiles/workbuddy-ai',
+      'providers/profiles/workbuddy-cn-home', 'providers/profiles/workbuddy-ai-home',
+      'providers/profiles/teleagent/data', 'providers/profiles/teleagent/config', 'providers/profiles/teleagent/workspace',
+      'providers/profiles/raccoon/workspace',
+    ]) ensureDir(path.join(T3_DIR, d));
+  }
+
+  // 6) Login / start scripts
+  if (detected.doubao) writeRendered('Login-Doubao.cmd.tpl', path.join(T3_DIR, 'Login-Doubao.cmd'), vars);
+  if (detected.workbuddy) writeRendered('Login-WorkBuddy.cmd.tpl', path.join(T3_DIR, 'Login-WorkBuddy.cmd'), vars);
+  if (detected.workbuddyai) writeRendered('Login-WorkBuddyAI.cmd.tpl', path.join(T3_DIR, 'Login-WorkBuddyAI.cmd'), vars);
+  if (detected.deveco) writeRendered('Login-DevEco.cmd.tpl', path.join(T3_DIR, 'Login-DevEco.cmd'), vars);
+  writeRendered('Start-T3-Clean.cmd.tpl', path.join(T3_DIR, 'Start-T3-Clean.cmd'), vars);
+
+  // 7) Build settings.json providerInstances
+  const entries = {};
+  const mkConfig = (commandPath, commandArgs, authMethodId = '') => ({
+    source: 'local', agentId: '', commandPath: toFwd(commandPath), commandArgs: commandArgs.map(toFwd),
+    authMethodId, distribution: 'auto', customModels: [],
+  });
+  const mkEntry = (id, config, enabled = true) => ({
+    driver: 'acpRegistry', displayName: DISPLAY_NAMES[id], enabled, usageAccess: 'allowed', config,
+  });
+
+  if (detected.zcode) entries.zcode = mkEntry('zcode', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'zcode-acp.mjs')]));
+  if (detected.doubao) entries.doubao = mkEntry('doubao', mkConfig(detected.doubao.exe, ['acp', 'serve']));
+  if (detected.workbuddy) entries.workbuddy = mkEntry('workbuddy', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'codebuddy-edition-launcher.mjs'), 'cn'], 'internal'));
+  if (detected.workbuddyai) entries.workbuddyai = mkEntry('workbuddyai', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'codebuddy-edition-launcher.mjs'), 'ai'], 'external'));
+  if (detected.teleagent) entries.teleagent = mkEntry('teleagent', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'teleagent-acp.mjs')]));
+  if (detected.dsh) entries.dsh = mkEntry('dsh', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'dsh-acp-launcher.mjs')]));
+  if (detected.raccoon) entries.raccoon = mkEntry('raccoon', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'raccoon-acp-launcher.mjs')]));
+  if (detected.deveco) entries.deveco = mkEntry('deveco', mkConfig(detected.deveco.exe, ['acp'], 'opencode-login'), false);
+
+  const settingsPath = path.join(T3_HOME, 'userdata', 'settings.json');
+  let settings = {};
+  if (isFile(settingsPath)) {
+    try { settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch (e) { addWarning('现有 settings.json 解析失败，将备份后重写: ' + e.message); }
+  }
+  settings.providerInstances = { ...(settings.providerInstances || {}), ...entries };
+  if (!args.dryRun) {
+    ensureDir(path.dirname(settingsPath));
+    if (isFile(settingsPath)) fs.copyFileSync(settingsPath, settingsPath + '.bak-' + Date.now());
+    fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
+    summary.written.push(settingsPath);
+  } else {
+    log(`[dry-run] would merge providerInstances: ${Object.keys(entries).join(', ')} -> ${settingsPath}`);
+  }
+
+  // summary of detected providers
+  for (const id of ALL_PROVIDERS) {
+    summary.providers[id] = summary.providers[id] || {};
+    summary.providers[id].detected = Boolean(detected[id]);
+    if (detected[id]) summary.providers[id].detail = detected[id];
+  }
+
+  // 8) Usage doc
+  if (!args.dryRun) {
+    const lines = [];
+    lines.push('============================================================');
+    lines.push('T3 Code 多 Agent 协作环境 — 部署说明（由 t3-agent-team-deploy 自动生成）');
+    lines.push('============================================================');
+    lines.push('');
+    lines.push(`部署目录: ${T3_DIR}`);
+    lines.push(`T3 数据目录 (T3CODE_HOME): ${T3_HOME}`);
+    lines.push(`启动脚本: ${path.join(T3_DIR, 'Start-T3-Clean.cmd')}（双击即可，勿从沙箱 AI 终端直接裸跑 T3）`);
+    lines.push('');
+    lines.push('一、已接入的 Provider（T3 设置 providerInstances）');
+    lines.push('------------------------------------------------------------');
+    let idx = 1;
+    for (const id of ALL_PROVIDERS) {
+      if (!entries[id]) continue;
+      const note = id === 'deveco' ? '【已接入但默认停用，需要时改 enabled=true】' : '【已启用】';
+      lines.push(`${idx++}. ${DISPLAY_NAMES[id]}  —— Provider ID: ${id}  ${note}`);
+    }
+    lines.push('');
+    lines.push('二、首次登录 / 账号说明');
+    lines.push('------------------------------------------------------------');
+    if (detected.doubao) lines.push('- 豆包 Doubao：双击 Login-Doubao.cmd，用豆包 App 或飞书 App 扫码（不要用微信）。');
+    if (detected.workbuddy) lines.push('- WorkBuddy (国内版)：双击 Login-WorkBuddy.cmd，浏览器完成 workbuddy.cn 登录。');
+    if (detected.workbuddyai) lines.push('- WorkBuddy AI (国际版)：双击 Login-WorkBuddyAI.cmd，浏览器完成 workbuddy.ai 登录。');
+    if (detected.zcode) lines.push('- ZCode：使用 ZCode 桌面版已登录的 GLM 额度，无需额外操作。');
+    if (detected.teleagent) lines.push('- TeleAgent (星辰)：复用 TeleAgent 桌面版已登录账号（自动解密本地 token），无需重新登录；token 过期时打开桌面版重登即可。');
+    if (detected.dsh) lines.push('- DeepSeek Harness (dsh)：复用本机 DSH 桌面版/CLI 的登录态（DSH_HOME），默认模型已自动切到可用渠道。');
+    if (detected.raccoon) lines.push('- 商汤小浣熊 (Raccoon)：复用桌面版登录态；若提示 403 账号无权访问，请在桌面版重新登录/换号后重启 T3。');
+    if (detected.deveco) lines.push('- DevEco Code：需双击 Login-DevEco.cmd 登录华为 ID，并把 settings.json 中 deveco.enabled 改为 true。');
+    lines.push('');
+    lines.push('三、命令行并行 / 冒烟测试（需要 T3 桌面端已运行）');
+    lines.push('------------------------------------------------------------');
+    lines.push(`  $env:T3CODE_HOME = "${T3_HOME}"`);
+    lines.push(`  ${cliExe ? toWin(cliExe) : 't3'} project add "D:\\你的项目"`);
+    lines.push(`  ${cliExe ? toWin(cliExe) : 't3'} thread start "D:\\你的项目" "任务说明" --provider zcode --worktree main --branch task-zcode --wait`);
+    lines.push(`  ${cliExe ? toWin(cliExe) : 't3'} thread list / t3 thread show <id> / t3 thread send <id> "追加指令" --wait`);
+    lines.push('');
+    fs.writeFileSync(path.join(T3_DIR, '多Agent使用说明.txt'), '\uFEFF' + lines.join('\r\n') + '\r\n', 'utf8');
+    summary.written.push(path.join(T3_DIR, '多Agent使用说明.txt'));
+  }
+
+  // 9) setx T3CODE_HOME
+  if (args.setEnv && !args.dryRun) {
+    const r = runCapture('setx', ['T3CODE_HOME', T3_HOME]);
+    if (!r.ok) addWarning('setx T3CODE_HOME 失败（可手动设置用户环境变量）');
+  }
+
+  // 10) Launch + verify
+  if (args.launch && !args.dryRun) {
+    const launchScript = path.join(T3_DIR, 'tools', 'launch-t3-clean.mjs');
+    if (isFile(launchScript) && !detectRunningT3()) {
+      log('[T3] Launching T3 Code cleanly...');
+      const child = spawn(nodeExe, [launchScript], { cwd: T3_DIR, detached: true, stdio: 'ignore', windowsHide: false });
+      child.unref();
+      await new Promise((r) => setTimeout(r, 10000));
+    }
+  }
+
+  if (args.verify && !args.dryRun) {
+    await verifyProviders(entries);
+  }
+
+  if (args.smokeTest && !args.dryRun) {
+    await runSmokeTests(entries, cliExe);
+  }
+
+  // Final report
+  log('');
+  log('== Summary ==');
+  for (const id of ALL_PROVIDERS) {
+    const d = detected[id];
+    const state = d ? 'detected' : (want(id) ? 'not found (skipped)' : 'excluded');
+    log(`  ${id.padEnd(12)} ${state}`);
+  }
+  log(`  files written: ${summary.written.length}`);
+  if (summary.warnings.length) {
+    log('  warnings:');
+    for (const w of summary.warnings) log('    - ' + w);
+  }
+  if (args.json) console.log(JSON.stringify(summary, null, 2));
+}
+
+function detectRunningT3() {
+  try {
+    const rt = path.join(T3_HOME, 'userdata', 'server-runtime.json');
+    if (!isFile(rt)) return false;
+    const info = JSON.parse(fs.readFileSync(rt, 'utf8'));
+    if (!info.pid) return false;
+    process.kill(info.pid, 0);
+    return true;
+  } catch { return false; }
+}
+
+async function verifyProviders(entries) {
+  const ids = Object.keys(entries).filter((id) => entries[id].enabled);
+  if (!ids.length) return;
+  log('');
+  log('[verify] Checking T3 provider readiness caches...');
+  const start = Date.now();
+  const cacheDir = path.join(T3_HOME, 'caches');
+  const pending = new Set(ids);
+  const results = {};
+  const deadline = Date.now() + 45000;
+  while (Date.now() < deadline && pending.size) {
+    for (const id of [...pending]) {
+      const f = path.join(cacheDir, `${id}.json`);
+      if (!isFile(f)) continue;
+      try {
+        const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+        if (j && j.instanceId === id && j.checkedAt && Date.parse(j.checkedAt) >= start - 3000) {
+          results[id] = { status: j.status, models: (j.models || []).length, version: j.version || null };
+          pending.delete(id);
+        }
+      } catch {}
+    }
+    if (pending.size) await new Promise((r) => setTimeout(r, 1500));
+  }
+  for (const id of ids) {
+    if (results[id]) {
+      log(`  [ok] ${id.padEnd(12)} status=${results[id].status} models=${results[id].models}`);
+    } else {
+      const cached = path.join(cacheDir, `${id}.json`);
+      const hint = detectRunningT3() ? 'T3 正在运行但尚未完成探测（可稍等或重启 T3）' : 'T3 当前未运行；启动后会自动探测';
+      log(`  [--] ${id.padEnd(12)} 未获得新状态缓存（${hint}）`);
+      if (isFile(cached)) {
+        try {
+          const j = JSON.parse(fs.readFileSync(cached, 'utf8'));
+          log(`       last cached: status=${j.status} models=${(j.models || []).length} checkedAt=${j.checkedAt}`);
+        } catch {}
+      }
+    }
+  }
+}
+
+async function runSmokeTests(entries, cliExe) {
+  if (!cliExe || !isFile(cliExe)) { addWarning('无 t3 CLI，跳过 smoke test'); return; }
+  log('');
+  log('[smoke-test] Running real T3 thread smoke tests...');
+  const env = { ...process.env, T3CODE_HOME: T3_HOME };
+  const scratch = path.join(T3_DIR, 'providers', 'profiles', '_smoke-test');
+  ensureDir(scratch);
+  const add = runCapture(cliExe, ['project', 'add', scratch, '--title', 'DeploySmokeTest'], { env });
+  const m = add.stdout.match(/Added project ([0-9a-f-]+)/i);
+  if (!m) { addWarning('smoke test: project add failed: ' + (add.stderr || add.stdout)); return; }
+  const pid = m[1];
+  try {
+    for (const id of Object.keys(entries).filter((x) => entries[x].enabled)) {
+      const r = runCapture(cliExe, ['thread', 'start', pid, '请只回复四个字：接入成功', '--provider', id, '--title', `smoke-${id}`, '--wait', '--json'], { env, timeout: 180000 });
+      const out = (r.stdout || '').trim();
+      let parsed = null;
+      try { parsed = JSON.parse(out.split(/\r?\n/).filter(Boolean).pop()); } catch {}
+      if (parsed && parsed.status === 'completed') {
+        log(`  [ok] ${id.padEnd(12)} reply=${JSON.stringify(parsed.reply)}`);
+      } else {
+        log(`  [!!] ${id.padEnd(12)} ${(out || r.stderr || '').slice(0, 200)}`);
+      }
+    }
+  } finally {
+    runCapture(cliExe, ['project', 'remove', pid, '--force'], { env });
+    try { fs.rmSync(scratch, { recursive: true, force: true }); } catch {}
+  }
+}
+
+main().catch((e) => {
+  console.error('[deploy] FATAL:', e.stack || e.message || e);
+  process.exit(1);
+});
