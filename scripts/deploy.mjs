@@ -4,8 +4,8 @@
 // writes T3 providerInstances settings and login scripts, and verifies readiness.
 //
 // Usage:
-//   node deploy.mjs [--t3-dir E:\T3Code] [--only zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco]
-//                   [--skip id,id] [--home C:\Users\you] [--dry-run] [--no-download-t3]
+//   node deploy.mjs [--t3-dir E:\T3Code] [--only zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco,antigravity,phanthy,scnet,grok]
+//                   [--skip id,id] [--home C:\Users\you] [--dry-run] [--no-download-t3] [--no-download-agy]
 //                   [--install-missing] [--no-set-env] [--launch] [--no-verify] [--smoke-test] [--json]
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,7 +21,10 @@ const SKILL_ROOT = path.resolve(__dirname, '..');
 const TEMPLATE_DIR = path.join(__dirname, 'templates');
 const ASSET_DIR = path.join(SKILL_ROOT, 'assets');
 
-const ALL_PROVIDERS = ['zcode', 'doubao', 'workbuddy', 'workbuddyai', 'teleagent', 'dsh', 'raccoon', 'deveco'];
+const ALL_PROVIDERS = [
+  'zcode', 'doubao', 'workbuddy', 'workbuddyai', 'teleagent', 'dsh', 'raccoon', 'deveco',
+  'antigravity', 'phanthy', 'scnet', 'grok',
+];
 const DISPLAY_NAMES = {
   zcode: 'ZCode (GLM)',
   doubao: '豆包 Doubao',
@@ -31,6 +34,10 @@ const DISPLAY_NAMES = {
   dsh: 'DeepSeek Harness (dsh)',
   raccoon: '商汤小浣熊 (Raccoon)',
   deveco: 'DevEco Code (鸿蒙)',
+  antigravity: 'Antigravity (Google)',
+  phanthy: 'PhanthyWork (Phanthy)',
+  scnet: 'SCnet (超算互联网)',
+  grok: 'Grok (xAI Build)',
 };
 
 function parseArgs(argv) {
@@ -41,6 +48,7 @@ function parseArgs(argv) {
     home: process.env.USERPROFILE || os.homedir(),
     dryRun: false,
     downloadT3: true,
+    downloadAgy: true,
     installMissing: false,
     setEnv: true,
     launch: false,
@@ -57,6 +65,7 @@ function parseArgs(argv) {
     else if (arg === '--home') a.home = next();
     else if (arg === '--dry-run') a.dryRun = true;
     else if (arg === '--no-download-t3') a.downloadT3 = false;
+    else if (arg === '--no-download-agy') a.downloadAgy = false;
     else if (arg === '--install-missing') a.installMissing = true;
     else if (arg === '--no-set-env') a.setEnv = false;
     else if (arg === '--launch') a.launch = true;
@@ -412,6 +421,134 @@ function detectDevEco() {
   return w && isFile(w) ? w : null;
 }
 
+// ---- Antigravity (Google agy.exe ACP CLI) ----
+const AGY_PINNED = {
+  url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.2-5702762789470208/windows-x64/cli_windows_x64.exe',
+  sha256: '3f01a04dff7563f0d88090016de55a3efcbc30fce91b129b0e74565474eb1054',
+};
+
+function detectAntigravityIde() {
+  const dirs = [
+    path.join(LOCALAPPDATA, 'Programs', 'antigravity'),
+    path.join(LOCALAPPDATA, 'Programs', 'Antigravity'),
+    'D:\\Antigravity', 'E:\\Antigravity',
+  ];
+  for (const d of dirs) {
+    if (findExecutableRecursive(d, (n) => /^antigravity\.exe$/i.test(n), 2)) return true;
+  }
+  return false;
+}
+
+function detectAntigravityExistingAgy() {
+  const candidates = [
+    process.env.ANTIGRAVITY_ACP_EXE,
+    path.join(T3_DIR, 'providers', 'antigravity', 'agy.exe'),
+    path.join(HOME, '.local', 'bin', 'agy.exe'),
+    path.join(T3_HOME, 'tools', 'antigravity-acp', 'agy.exe'),
+  ].filter(Boolean);
+  for (const c of candidates) if (isFile(c)) return c;
+  const w = whereExe('agy');
+  if (w && /\.exe$/i.test(w) && isFile(w)) return w;
+  return null;
+}
+
+async function downloadAntigravityAgy() {
+  let pkg = { ...AGY_PINNED };
+  try {
+    const r = await fetch('https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json', {
+      signal: AbortSignal.timeout(20000),
+    });
+    if (r.ok) {
+      const reg = await r.json();
+      const agents = reg.agents || reg.items || (Array.isArray(reg) ? reg : []);
+      const entry = agents.find((a) => a && (a.id === 'antigravity' || a.id === '@google/antigravity'));
+      const bin = entry?.distribution?.binary?.['windows-x86_64'];
+      if (bin && bin.url && bin.sha256 && /\.exe(\?|$)/i.test(bin.url)) {
+        pkg = { url: bin.url, sha256: String(bin.sha256).toLowerCase() };
+      }
+    }
+  } catch (e) {
+    log('[Antigravity] ACP registry lookup failed, using pinned verified version: ' + e.message);
+  }
+  const dest = path.join(T3_DIR, 'providers', 'antigravity', 'agy.exe');
+  log('[Antigravity] Downloading agy.exe (ACP binary, ~317MB): ' + pkg.url);
+  await downloadFile(pkg.url, dest + '.download');
+  const tmpPath = dest + '.download';
+  const actual = crypto.createHash('sha256').update(fs.readFileSync(tmpPath)).digest('hex');
+  if (pkg.sha256 && actual !== pkg.sha256.toLowerCase()) {
+    try { fs.rmSync(tmpPath, { force: true }); } catch {}
+    throw new Error(`agy.exe SHA256 校验失败：expected ${pkg.sha256} got ${actual}`);
+  }
+  fs.renameSync(tmpPath, dest);
+  log('[Antigravity] agy.exe downloaded and SHA256 verified: ' + dest);
+  return dest;
+}
+
+// ---- PhanthyWork (phanthy-codeo.exe native ACP) ----
+function detectPhanthy() {
+  const candidates = [
+    process.env.PHANTHY_ACP_EXE,
+    'D:\\PhanthyWork\\phanthy-codeo.exe',
+    'E:\\PhanthyWork\\phanthy-codeo.exe',
+    'C:\\Program Files\\PhanthyWork\\phanthy-codeo.exe',
+    'C:\\Program Files (x86)\\PhanthyWork\\phanthy-codeo.exe',
+    path.join(LOCALAPPDATA, 'Programs', 'PhanthyWork', 'phanthy-codeo.exe'),
+    path.join(LOCALAPPDATA, 'Programs', 'phanthy-work', 'phanthy-codeo.exe'),
+  ].filter(Boolean);
+  for (const c of candidates) if (isFile(c)) return c;
+  for (const d of ['D:\\PhanthyWork', 'E:\\PhanthyWork', path.join(LOCALAPPDATA, 'Programs', 'PhanthyWork')]) {
+    const hit = findExecutableRecursive(d, (n) => n.toLowerCase() === 'phanthy-codeo.exe', 2);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// ---- SCnet (超算互联网「计算服务」本地 Agent 命名管道桥接) ----
+function detectScnet() {
+  const exeCandidates = [
+    process.env.SCNET_APP_EXE,
+    'D:\\scnet-client\\计算服务.exe',
+    'E:\\scnet-client\\计算服务.exe',
+    'C:\\Program Files\\scnet-client\\计算服务.exe',
+    'C:\\Program Files (x86)\\scnet-client\\计算服务.exe',
+    path.join(LOCALAPPDATA, 'Programs', 'scnet-client', '计算服务.exe'),
+  ].filter(Boolean);
+  let exe = null;
+  for (const c of exeCandidates) if (isFile(c)) { exe = c; break; }
+  const modelsJson = path.join(HOME, '.sclaw', 'agent', 'models.json');
+  const settingsJson = path.join(HOME, '.sclaw', 'agent', 'settings.json');
+  const runtimeJson = path.join(APPDATA, 'scnet-client', 'cli', 'runtime.json');
+  if (!exe && !isFile(modelsJson)) return null;
+  return { exe: exe || 'D:\\scnet-client\\计算服务.exe', modelsJson, settingsJson, runtimeJson, modelsReady: isFile(modelsJson) };
+}
+
+// ---- Grok (xAI Grok Build CLI: `grok agent stdio` ACP) ----
+function detectGrok() {
+  const candidates = [
+    process.env.GROK_ACP_EXE,
+    'D:\\grok\\bin\\grok.exe',
+    'E:\\grok\\bin\\grok.exe',
+    path.join(HOME, '.grok', 'bin', 'grok.exe'),
+    path.join(HOME, '.local', 'bin', 'grok.exe'),
+  ].filter(Boolean);
+  let exe = null;
+  for (const c of candidates) if (isFile(c)) { exe = c; break; }
+  if (!exe) {
+    const w = whereExe('grok');
+    if (w) {
+      const sibling = path.join(path.dirname(w), 'grok.exe');
+      if (isFile(sibling)) exe = sibling;
+      else if (/\.exe$/i.test(w) && isFile(w)) exe = w;
+    }
+  }
+  if (!exe) return null;
+  let grokHome = process.env.GROK_HOME_DIR || path.join(HOME, '.grok');
+  try {
+    if (exists(grokHome)) grokHome = fs.realpathSync(grokHome);
+  } catch {}
+  return { exe, grokHome };
+}
+
 // ---------------- Template rendering ----------------
 
 function renderTemplate(text, vars) {
@@ -523,6 +660,38 @@ async function main() {
     const exe = detectDevEco();
     if (exe) detected.deveco = { exe };
   }
+  if (want('antigravity')) {
+    const existingAgy = detectAntigravityExistingAgy();
+    const ideInstalled = detectAntigravityIde();
+    let agyExe = existingAgy;
+    const shouldFetchAgy = !agyExe && args.downloadAgy && !args.dryRun
+      && (ideInstalled || args.installMissing || (args.only && args.only.includes('antigravity')));
+    if (shouldFetchAgy) {
+      try { agyExe = await downloadAntigravityAgy(); }
+      catch (e) { addWarning('Antigravity agy.exe 自动下载失败（可手动下载官方 ACP CLI 后用环境变量 ANTIGRAVITY_ACP_EXE 指定路径）: ' + e.message); }
+    }
+    if (agyExe) detected.antigravity = { agyExe };
+    else addWarning(`Antigravity：已找到 ${ideInstalled ? '桌面 IDE（不含 agy.exe ACP CLI）' : '部分配置'}，但未找到 agy.exe。可加 --install-missing 或 --only antigravity 自动下载官方 ACP CLI，或手动下载后用环境变量 ANTIGRAVITY_ACP_EXE 指定。`);
+  }
+  if (want('phanthy')) {
+    const exe = detectPhanthy();
+    if (exe) detected.phanthy = { exe };
+  }
+  if (want('scnet')) {
+    const sc = detectScnet();
+    if (sc) {
+      detected.scnet = sc;
+      if (!sc.modelsReady) addWarning('SCnet：尚未找到 ~/.sclaw/agent/models.json，请先启动并登录「计算服务」客户端一次以生成模型列表。');
+      addWarning('SCnet：桥接器本身已就绪，但推理需要 SCnet 账户有可用余额/额度（免费 0 余额会返回 402 Insufficient Balance，桥接器会在对话中提示充值）。');
+    }
+  }
+  if (want('grok')) {
+    const gr = detectGrok();
+    if (gr) {
+      detected.grok = gr;
+      addWarning('Grok：接入使用官方 `grok agent stdio` ACP；推理需能访问 auth.x.ai（外网代理可用）且 OAuth 登录未过期。过期时请通过 Login-Grok.cmd 或设置 HTTPS_PROXY 后重登。');
+    }
+  }
 
   // 4) TeleAgent kernel extraction + key extraction
   if (detected.teleagent) {
@@ -582,6 +751,16 @@ async function main() {
     NODE_EXE_WIN: toWin(nodeExe),
     DOUBAO_EXE_WIN: detected.doubao ? toWin(detected.doubao.exe) : '',
     DEVECO_EXE_WIN: detected.deveco ? toWin(detected.deveco.exe) : '',
+    APPDATA_FWD: toFwd(APPDATA),
+    ANTIGRAVITY_AGY_EXE: detected.antigravity ? toFwd(detected.antigravity.agyExe) : '',
+    ANTIGRAVITY_AGY_EXE_WIN: detected.antigravity ? toWin(detected.antigravity.agyExe) : '',
+    PHANTHY_EXE: detected.phanthy ? toFwd(detected.phanthy.exe) : '',
+    PHANTHY_EXE_WIN: detected.phanthy ? toWin(detected.phanthy.exe) : '',
+    GROK_EXE: detected.grok ? toFwd(detected.grok.exe) : '',
+    GROK_EXE_WIN: detected.grok ? toWin(detected.grok.exe) : '',
+    GROK_HOME: detected.grok ? toFwd(detected.grok.grokHome) : '',
+    GROK_HOME_WIN: detected.grok ? toWin(detected.grok.grokHome) : '',
+    SCNET_APP_EXE: detected.scnet ? toFwd(detected.scnet.exe) : 'D:/scnet-client/计算服务.exe',
   };
 
   // bridges & launchers
@@ -593,6 +772,10 @@ async function main() {
   }
   if (detected.dsh) writeRendered('dsh-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'dsh-acp-launcher.mjs'), vars);
   if (detected.raccoon) writeRendered('raccoon-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'raccoon-acp-launcher.mjs'), vars);
+  if (detected.antigravity) writeRendered('antigravity-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'antigravity-acp-launcher.mjs'), vars);
+  if (detected.phanthy) writeRendered('phanthy-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'phanthy-acp-launcher.mjs'), vars);
+  if (detected.scnet) writeRendered('scnet-acp.mjs', path.join(T3_DIR, 'bridges', 'scnet-acp.mjs'), vars);
+  if (detected.grok) writeRendered('grok-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs'), vars);
   if (appExe || args.dryRun) writeRendered('launch-t3-clean.mjs', path.join(T3_DIR, 'tools', 'launch-t3-clean.mjs'), vars);
 
   // product snapshots for WorkBuddy editions
@@ -623,6 +806,8 @@ async function main() {
   if (detected.workbuddy) writeRendered('Login-WorkBuddy.cmd.tpl', path.join(T3_DIR, 'Login-WorkBuddy.cmd'), vars);
   if (detected.workbuddyai) writeRendered('Login-WorkBuddyAI.cmd.tpl', path.join(T3_DIR, 'Login-WorkBuddyAI.cmd'), vars);
   if (detected.deveco) writeRendered('Login-DevEco.cmd.tpl', path.join(T3_DIR, 'Login-DevEco.cmd'), vars);
+  if (detected.antigravity) writeRendered('Login-Antigravity.cmd.tpl', path.join(T3_DIR, 'Login-Antigravity.cmd'), vars);
+  if (detected.grok) writeRendered('Login-Grok.cmd.tpl', path.join(T3_DIR, 'Login-Grok.cmd'), vars);
   writeRendered('Start-T3-Clean.cmd.tpl', path.join(T3_DIR, 'Start-T3-Clean.cmd'), vars);
 
   // 7) Build settings.json providerInstances
@@ -643,6 +828,10 @@ async function main() {
   if (detected.dsh) entries.dsh = mkEntry('dsh', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'dsh-acp-launcher.mjs')]));
   if (detected.raccoon) entries.raccoon = mkEntry('raccoon', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'raccoon-acp-launcher.mjs')]));
   if (detected.deveco) entries.deveco = mkEntry('deveco', mkConfig(detected.deveco.exe, ['acp'], 'opencode-login'), false);
+  if (detected.antigravity) entries.antigravity = mkEntry('antigravity', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'antigravity-acp-launcher.mjs')]));
+  if (detected.phanthy) entries.phanthy = mkEntry('phanthy', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'phanthy-acp-launcher.mjs')]));
+  if (detected.scnet) entries.scnet = mkEntry('scnet', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'scnet-acp.mjs')]));
+  if (detected.grok) entries.grok = mkEntry('grok', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs')]));
 
   const settingsPath = path.join(T3_HOME, 'userdata', 'settings.json');
   let settings = {};
@@ -696,6 +885,10 @@ async function main() {
     if (detected.dsh) lines.push('- DeepSeek Harness (dsh)：复用本机 DSH 桌面版/CLI 的登录态（DSH_HOME），默认模型已自动切到可用渠道。');
     if (detected.raccoon) lines.push('- 商汤小浣熊 (Raccoon)：复用桌面版登录态；若提示 403 账号无权访问，请在桌面版重新登录/换号后重启 T3。');
     if (detected.deveco) lines.push('- DevEco Code：需双击 Login-DevEco.cmd 登录华为 ID，并把 settings.json 中 deveco.enabled 改为 true。');
+    if (detected.antigravity) lines.push('- Antigravity (Google)：需先能访问 Google OAuth（外网代理有效），双击 Login-Antigravity.cmd 完成 agy 登录（或在 T3 里点 Continue with Google）。未登录时状态为 warning/unauthenticated。');
+    if (detected.phanthy) lines.push('- PhanthyWork (Phanthy)：走官方 phanthy-codeo.exe acp，模型下拉 21 个模型。注意：Phanthy 免费账号不支持 CLI（发消息会返回 402 missing_or_expired_plan），需升级 Phanthy 付费套餐后可用。');
+    if (detected.scnet) lines.push('- SCnet (超算互联网)：通过本地命名管道桥接「计算服务」客户端（客户端未运行时会自动拉起），下拉 31 个模型（SCNet-Max / GLM-5.4 / Kimi-K3.1-Pro 等）。推理需 SCnet 账户余额充足；0 余额会返回 402 Insufficient Balance，请在 SCnet 客户端充值或领额度。桥接会自动清理对应会话，不堆积测试记录。');
+    if (detected.grok) lines.push('- Grok (xAI Build)：走官方 `grok agent stdio`，默认 grok-4.6（可选 grok-4.5），T3 显示为 ready。注意：推理需能访问 auth.x.ai（外网代理有效）且 OAuth 未过期；若长时间无响应或鉴权失败，先保证代理可用再运行 Login-Grok.cmd 登录，或在包装器中设置 GROK_PROXY_URL 环境变量。');
     lines.push('');
     lines.push('三、命令行并行 / 冒烟测试（需要 T3 桌面端已运行）');
     lines.push('------------------------------------------------------------');

@@ -107,3 +107,46 @@
 - 登录：`deveco providers login -p deveco`（注意是位置参数）；注销：`deveco providers logout deveco`；凭据在 `%USERPROFILE%\.local\share\deveco\auth.json`（可用 `XDG_DATA_HOME` 重定向）。
 - `session/new` 不返回 `models.availableModels`，模型选择不走标准 `session/set_model`。
 - 若提示账号被平台封停（`Your account has been temporarily suspended due to multiple anomalous usage records`），只能换号或等解封；部署默认 `enabled:false`。
+
+## 8. Antigravity（Google，`agy.exe` v1.6.2）
+
+- 桌面 IDE `Antigravity.exe`（`%LOCALAPPDATA%\Programs\antigravity`）本身不是 ACP 服务。官方 ACP CLI 为 `agy.exe`（来自 ACP Registry `antigravity` 条目：`https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`）。
+- 已验证固定版本 `1.6.2-5702762789470208` 直链：`https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.2-5702762789470208/windows-x64/cli_windows_x64.exe`，大小 `332,987,400` 字节，SHA256 `3f01a04dff7563f0d88090016de55a3efcbc30fce91b129b0e74565474eb1054`（Google 桶直连下载即可，317MB，务必下载到 `.part`/`.download` 并校验 SHA256 后再改名）。
+- ACP 启动：`agy.exe acp --process-per-session`（可加 `--dangerously-skip-permissions`）。`initialize` 的 `authMethods`：`oauth-personal`（Continue with Google）、`gemini-api-key`、`agent-platform`（Gemini Enterprise）。
+- 未登录时 `session/new` 返回 `-32000 Authentication required`；T3 缓存为 `status:"warning"`、`auth.status:"unauthenticated"`、`setup.canAuthenticate:true`（T3 界面会出现 Continue with Google 登录入口）。
+- 登录命令：`agy.exe login`（支持 `--no-browser` 打印授权 URL 后手动粘贴码、`--status` 查状态）。登录与推理均需网络可达 Google OAuth（`oauth2.googleapis.com` / `daily-cloudcode-pa.googleapis.com`）；启动器支持 `AGY_PROXY_URL` 环境变量注入 `HTTP_PROXY`/`HTTPS_PROXY`。
+
+## 9. PhanthyWork（`phanthy-codeo.exe` v0.2.23，OpenCode 分支）
+
+- 桌面版目录（如 `D:\PhanthyWork`）下核心二进制 `phanthy-codeo.exe`；配置 `~/.config/phanthy-codeo`，数据库 `~/.local/share/phanthy-codeo/opencode.db`。
+- 官方 ACP：`phanthy-codeo.exe acp`。`initialize` 成功，`authMethods:[opencode-login]`；`session/new` 通过 `configOptions` 返回：
+  - `model`（21 个 `phanthy/*` 模型，默认 `phanthy/kimi-k3.1-pro`）、`effort`（`low/high/max/default`）、`mode`（`build/plan`）。T3 原生支持 `configOptions` 下拉。
+- **套餐隔离（重要）**：直接通过 ACP/CLI 发消息会返回 HTTP 402 `missing_or_expired_plan`：「免费用户不支持使用 CLI，请升级到付费套餐后重试。」
+- 桌面版为何能用：桌面链路是 `PhanthyWork.exe` → `claude-sidecar.exe server` → `phanthy-codeo.exe serve --desktop`（需 `PHANTHY_CODEO_SERVER_PASSWORD`）。sidecar 用本地私钥签发 `x-phanthy-proof-signature` 防伪签名头转发到 `https://code.phanthy.com`，云端据此允许桌面计费放行。
+- **工程决策**：不伪造 proof 签名、不绕过商业套餐限制。Skill 按官方原生 `acp` 接入；免费账号下 T3 能列出全部模型并在发消息时收到明确的套餐升级报错，升级付费套餐后立即可用。
+
+## 10. SCnet（超算互联网「计算服务」客户端，OpenClaw 分支本地 Agent）
+
+- 桌面程序：`D:\scnet-client\计算服务.exe`（路径随安装位置不同，桥接器会在管道不可达时尝试拉起 `SCNET_APP_EXE`）。
+- 运行描述文件：`%APPDATA%\scnet-client\cli\runtime.json`（客户端运行时生成），含 `{ socketPath: '\\.\pipe\...', token, protocolVersion:2, pid }`。
+- 协议（命名管道 + JSON Lines）：
+  - 单次请求（每次新建 `net.createConnection(socketPath)` 连接）：发一行 `{"id":uuid,"method":...,"payload":...,"token":desc.token,"acceptResultChunks":true}\n`。
+  - 响应帧：`type:"result"`、`type:"result_chunk"`（`data` 为 base64 分片，需拼回 JSON）、`type:"end"`（流结束，解析 result 或拼接后的 chunk）、`type:"error"`。
+  - 能力调用统一外层方法 `agent.invoke`，payload 形如 `{ operation:"<cap>", input:<args对象，仅在有参数时传>, confirmation:{confirmWrite:true,confirmNetwork:true,confirmDestructive:true} }`。注意：`input` 字段值就是能力的参数对象本身（例如 `sessions.open` 传 `{sessionId, messageLimit:50}`，`chat.prompt` 传 `{sessionId, input:{message}}`，`projects.create` 传 `{input:{name, workspaceDir}}`）；无参数能力（如 `runtime.status`、`projects.list`）**不要传 `input`**（否则报 `payload field ...` 或 `payload is not allowed`）。
+  - 返回帧的 `payload` 是能力信封 `{ok, value, failure}`：`!ok` 时读 `failure.code` / `failure.message`；`ok` 时取 `value`。注意不同能力的 `value` 结构不同：`sessions.create` 返回快照 `{session:{id,workspaceDir,...}, messages, busy, model, scope}`；`projects.create` 的 `value` 直接就是项目对象 `{id, name, workspaceDir, ...}`；`projects.list` 的 `value` 是数组。
+- 事件订阅：在同一管道连接上发 `{id:uuid, method:"events.subscribe", token:desc.token}\n`（无 payload）。ack 之后持续推 `{type:"event", event, payload}`，有用事件：`agent:session-message-update`、`agent:session-snapshot`（`payload.patch.messages` 中 assistant 消息含 `blocks:[{type:"text",text}]`、`turnStatus`、`turnFailure`；`busy` 在 `payload.patch.state.busy` 或顶层）。
+- 常用能力：
+  - 模型目录：`~/.sclaw/agent/models.json` 的 `providers.scnet.models` + `visibleModelIds`（31 个模型，`providerId` 固定 `"scnet"`），默认模型在 `settings.json` 的 `defaultModel`（通常 `SCNet-Max`）。
+  - 建会话：`sessions.create` 参数 `{model:{providerId:"scnet",modelId}, scope:{type:"project",projectId}}` 或 `{type:"global"}`。`scope.type="project"` 会让 `session.workspaceDir` 精确等于项目目录。
+  - 项目映射：`projects.list` 找 `canonicalWorkspaceDir`（或 `workspaceDir`）匹配 cwd 的项目；找不到则 `projects.create`（部分系统目录如 `Temp`、用户根目录会被拒 `project.workspace_not_allowed`，此时回退 `scope:{type:"global"}` 并在 prompt 末尾追加当前工作目录说明）。
+  - 切换模型：`sessions.set-model` 参数 `{sessionId, model:{providerId:"scnet",modelId}}`（桥接器同时支持 `session/set_model` 与 `session/set_config_option`）。
+  - 发消息/中止/清理：`chat.prompt`（非阻塞返回快照）、`chat.abort`、`sessions.open`（轮询，返回 `messages` / `busy` / `awaitingConfirmation` / `lastTurnOutcome`）、`operations.list` + `operations.approve-and-execute`（自动批准待确认工具操作）、`sessions.delete`（清理会话，避免测试残留）。
+- 完成判定：`busy===false` 且最后一条新 assistant 消息 `turnStatus` 为终态或 `lastTurnOutcome.status` 终态（连续两次轮询确认）。失败时 `lastTurnOutcome.status==="failed"` / `turnFailure.code==="model.quota_exceeded"` / HTTP 402 `Insufficient Balance` → 桥接器向 T3 发送中文余额提示文本块并以 `end_turn` 结束。
+
+## 11. Grok（xAI Grok Build CLI）
+
+- 本机安装如 `D:\grok\bin\grok.exe`；数据目录 `~/.grok`（常是指向真实 `GROK_HOME` 目录的符号链接，如 `D:\grok\home`；桥接包装器用 `fs.realpathSync` 解析后通过环境变量 `GROK_HOME` 传给子进程）。
+- 官方 ACP 子命令是 **`grok agent stdio`**（不是 `grok acp`）。
+- **为什么不能用 T3 内置 `driver:"grok"`**：T3 v0.1.17 服务端源码中 `resolveProviderInstanceEnabled` 对 `driver==='grok'` 硬编码返回 `false`（legacy 驱动已废弃）。必须配置为 `driver:"acpRegistry"`、`config.source:"local"`、`commandPath: node.exe`、`commandArgs:[grok-acp-launcher.mjs]`，即稳定工作（T3 缓存 `status:"ready"`）。
+- `session/new` 返回 `models`（`grok-4.6` 默认、`grok-4.5`）和 `configOptions`（`model` 下拉 + `reasoning_effort`：`xhigh/high/medium/low`）。`initialize` 的 `authMethods`：`cached_token`、`grok.com`。
+- 鉴权与网络：`~/.grok/auth.json` 的 OIDC token 过期后，`session/new` 可能仍通过 `cached_token` 成功建会话，但 `session/prompt` 会在尝试向 `auth.x.ai` 刷新 token 时超时/失败。必须保证外网代理可通 `auth.x.ai`（Clash 等本地代理节点有效），必要时执行 `grok login` 重登，或在 `grok-acp-launcher.mjs` 中设置环境变量 `GROK_PROXY_URL=http://127.0.0.1:<port>`（包装器会转成 `HTTP_PROXY`/`HTTPS_PROXY` 传给 grok 子进程）。

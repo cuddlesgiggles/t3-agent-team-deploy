@@ -27,6 +27,15 @@
 | 用户 T3 侧栏看不到自己的项目（如 `duodao`） | T3 侧栏主列表是线程列表，项目名下 0 线程时不显示 | 侧栏 `Projects` 下拉筛选该项目，在其中新建第一个线程 |
 | 测试后残留测试项目/线程 | 未清理 | `t3 project remove <id> --force`（官方命令，删除项目及其全部线程）；同时删除临时工作目录与测试脚本 |
 | 残留 TeleAgent/box-agent/dsh 子进程 | 启动器退出未杀进程树 | 启动器退出时执行 `taskkill /F /T /PID <childPid>`；手动排查用 PowerShell `Get-CimInstance Win32_Process` 按命令行过滤，勿误杀用户桌面端进程 |
+| Antigravity 状态为 `warning` / `unauthenticated` 或 `-32000 Authentication required` | `agy.exe` 尚未登录 Google 账号，或代理无法访问 `oauth2.googleapis.com` | 确认外网代理节点可用后双击 `Login-Antigravity.cmd`（或 T3 中点 Continue with Google）；可用 `set AGY_PROXY_URL=http://127.0.0.1:7897` 后再登录 |
+| Antigravity 启动报找不到 `agy.exe` | 只装了 Antigravity 桌面 IDE，没有 ACP CLI `agy.exe`（两者是不同的二进制） | 重跑 `deploy.mjs --only antigravity --install-missing` 自动下载并校验 SHA256，或设环境变量 `ANTIGRAVITY_ACP_EXE` 指向已有 `agy.exe` |
+| Phanthy 在 T3 中能列出模型但发消息报 402 `missing_or_expired_plan` / 「免费用户不支持使用 CLI」 | Phanthy 平台限制免费账号使用 CLI（与本地配置无关） | 升级 Phanthy 付费套餐即可直接用；不要尝试伪造桌面 sidecar 的 `x-phanthy-proof-signature` 头 |
+| Phanthy 启动找不到 `phanthy-codeo.exe` | 桌面版安装在非默认盘符 | 设环境变量 `PHANTHY_ACP_EXE` 指向完整 exe 路径后重跑 deploy |
+| SCnet 报 `402 Insufficient Balance` / `model.quota_exceeded` | SCnet 钱包余额为 0 或额度耗尽（桥接和握手本身正常） | 在「超算互联网计算服务」客户端或 scnet.cn 充值/领额度后重试 |
+| SCnet 桥接连不上命名管道 | SCnet 客户端未启动、`runtime.json` 过期（如客户端崩溃重启后） | 启动 SCnet 客户端并登录；桥接器每次 RPC 都会重读 `runtime.json` 并在管道失败时自动拉起客户端 |
+| SCnet 在 `~/.sclaw/workspace` 而不是项目目录下操作 | 当前 cwd 被 SCnet 拒绝作为项目目录（如 Temp、用户主目录），回退到了 global scope | 桥接器会自动在 prompt 末尾附带目标工作目录；尽量在真实代码仓库目录（如 `G:\...\duodao`）下建线程 |
+| Grok 在 T3 显示 `ready`，但发消息卡很久/超时 | `auth.json` 的 OAuth 已过期或网络不通 `auth.x.ai`（沙箱代理 502 / Clash 节点失效） | 先在浏览器/终端验证代理能打开 `https://auth.x.ai`；恢复 Clash 有效节点后双击 `Login-Grok.cmd` 登录；也可给启动器设 `GROK_PROXY_URL` |
+| 启用 Grok 后 T3 显示 disabled 或 `Grok Build is disabled` | 误用了 T3 内置 `driver:"grok"`（源码硬编码禁用 legacy 驱动），或 `providerInstances.grok` 与内置 grok 键冲突 | 确保 `providerInstances.grok.driver === "acpRegistry"` 且 `config.source === "local"` 指向 `grok-acp-launcher.mjs`（deploy.mjs 已按此生成） |
 
 ## 验证命令片段
 

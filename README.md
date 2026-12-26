@@ -16,6 +16,10 @@
 | `dsh` | DeepSeek Harness (dsh) | 包装原生 `dsh acp` | 复用 `DSH_HOME` 登录；自动切可用默认模型 |
 | `raccoon` | 商汤小浣熊 (Raccoon) | 包装官方 `box-agent-acp.exe` | 复用 `.box-agent` 登录态 |
 | `deveco` | DevEco Code (鸿蒙) | 原生 `deveco.exe acp` | `Login-DevEco.cmd` 登录华为 ID（默认停用） |
+| `antigravity` | Antigravity (Google) | 官方 `agy.exe acp --process-per-session`（自动下载+SHA256校验） | `Login-Antigravity.cmd`（需外网代理能通 Google OAuth） |
+| `phanthy` | PhanthyWork (Phanthy) | 原生 `phanthy-codeo.exe acp` | 复用桌面账号；**免费档不支持 CLI（402），需付费套餐** |
+| `scnet` | SCnet (超算互联网) | 自写 ACP ↔ 客户端本地命名管道桥（31 模型下拉） | 复用「计算服务」客户端登录态；**推理需账户余额**（0 余额会提示 402 充值） |
+| `grok` | Grok (xAI Build) | 原生 `grok agent stdio`（acpRegistry local） | `Login-Grok.cmd`；**推理需代理能通 auth.x.ai 且 OAuth 未过期** |
 
 ## 在别的电脑上一键部署
 
@@ -42,7 +46,8 @@ node "<解压目录>\scripts\deploy.mjs" --t3-dir "E:\T3Code" --install-missing 
 |---|---|
 | `--t3-dir <dir>` | 部署目录，默认 `E:\T3Code` |
 | `--only zcode,doubao,...` / `--skip id` | 只部署/跳过指定 Provider |
-| `--install-missing` | 自动 `npm i -g` 补装 dsh / 豆包 CLI；自动下载 CodeBuddy 二进制 |
+| `--install-missing` | 自动 `npm i -g` 补装 dsh / 豆包 CLI；自动下载 CodeBuddy 二进制与 Antigravity `agy.exe` |
+| `--no-download-agy` | 禁止自动下载 Antigravity `agy.exe`（约 317MB） |
 | `--dry-run` | 只预演检测与计划，不写文件 |
 | `--no-download-t3` | 禁止自动下载 T3 Code |
 | `--launch` | 部署后以干净环境启动 T3 桌面端 |
@@ -78,4 +83,7 @@ t3 thread start "D:\your-repo" "任务说明" --provider raccoon --model sn-sens
 
 - 仓库不包含任何账号令牌/密钥；所有登录态均在目标机器本地复用或由用户扫码/登录生成。
 - 若 Provider 返回 403 / `user disabled` / `suspended`（如小浣熊 `COMMON_USER_DISABLED`、DevEco 华为号封停、DeepSeek 环境变量 Key 失效），属于对应账号被平台限制，请在对应桌面版换号重登或申诉。
+- Antigravity / Grok 在国内网络下必须有可用外网代理才能登录和推理（启动器支持 `AGY_PROXY_URL` / `GROK_PROXY_URL` 环境变量，或系统代理；切勿把过期端口写死）。
+- Phanthy 免费套餐官方禁止 CLI 调用（`missing_or_expired_plan`），升级付费套餐即可在 T3 中直接使用。
+- SCnet 连接与桥接不要求外网代理（走本机命名管道），但模型推理按 SCnet 钱包余额计费，余额为 0 时模型接口返回 402，需先在 SCnet 充值/领额度。
 - 测试项目/线程请用 `t3 project remove <id> --force` 清理，避免污染用户自己的项目。
