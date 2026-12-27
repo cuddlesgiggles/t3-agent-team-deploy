@@ -85,10 +85,19 @@ const TIER_CHAINS = {
 };
 const BUILTIN_PROVIDERS = new Set(['claudeAgent', 'codex']);
 // Pick the first chain entry whose provider is available on this machine (restricted entries skipped).
+// 内置 Provider（claudeAgent/codex）必须有 T3 探测缓存 status=ready 才算可用（与 t3-model-tier.mjs 规则一致）。
+function chainAvailable(id, have) {
+  if (have.has(id)) return true;
+  if (BUILTIN_PROVIDERS.has(id)) {
+    const st = readCacheStatus(id);
+    return Boolean(st && st.status === 'ready');
+  }
+  return false;
+}
 function resolveChain(chain, have) {
   for (const c of chain) {
     if (c.restricted) continue;
-    if (BUILTIN_PROVIDERS.has(c.instanceId) || have.has(c.instanceId)) return c;
+    if (chainAvailable(c.instanceId, have)) return c;
   }
   return null;
 }
@@ -761,6 +770,37 @@ function detectGrok() {
   return { exe, grokHome };
 }
 
+// ---------------- 登录态复用（优先复用本机已有登录态，复用不到才让用户登录） ----------------
+
+function readCacheStatus(id) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(T3_HOME, 'caches', id + '.json'), 'utf8'));
+    if (j && j.instanceId === id) return { status: j.status || 'unknown', checkedAt: j.checkedAt || null };
+  } catch {}
+  return null;
+}
+
+// WorkBuddy 双版本：隔离 profile 里没有登录态时，从本机已有 WorkBuddy 登录态复制 auth .info 复用（不用重登）
+function reuseWorkBuddyAuth(variant) {
+  const tag = variant === 'ai' ? 'workbuddy-ai' : 'workbuddy-cn';
+  const authDir = path.join(T3_DIR, 'providers', 'profiles', tag + '-home', 'AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth');
+  const fileName = variant === 'ai' ? 'workbuddy-desktop-ai.info' : 'workbuddy-desktop.info';
+  const dest = path.join(authDir, fileName);
+  if (isFile(dest)) return { reused: true, evidence: `隔离 profile 已有登录态 (${fileName})` };
+  const srcCandidates = [
+    path.join(LOCALAPPDATA, 'CodeBuddyExtension', 'Data', 'Public', 'auth', fileName),
+    path.join(HOME, '.workbuddy-ai', 'auth', fileName),
+  ];
+  for (const src of srcCandidates) {
+    if (!isFile(src)) continue;
+    if (args.dryRun) return { reused: true, evidence: `[dry-run] 将复用本机登录态 ${src}` };
+    ensureDir(authDir);
+    fs.copyFileSync(src, dest);
+    return { reused: true, evidence: `已复用本机登录态 ${src}` };
+  }
+  return { reused: false, evidence: '本机未找到 WorkBuddy 登录态' };
+}
+
 // ---------------- Template rendering ----------------
 
 function renderTemplate(text, vars) {
@@ -847,8 +887,8 @@ async function main() {
           codebuddy = await downloadCodeBuddy();
         } catch (e) { addWarning('CodeBuddy 下载失败: ' + e.message); }
       }
-      if (wbCn) detected.workbuddy = { ...wbCn, codebuddy };
-      if (wbAi) detected.workbuddyai = { ...wbAi, codebuddy };
+      if (wbCn) detected.workbuddy = { ...wbCn, codebuddy, reuse: reuseWorkBuddyAuth('cn') };
+      if (wbAi) detected.workbuddyai = { ...wbAi, codebuddy, reuse: reuseWorkBuddyAuth('ai') };
     }
   }
   if (want('teleagent')) {
@@ -912,6 +952,51 @@ async function main() {
       detected.grok = gr;
       addWarning('Grok：接入使用官方 `grok agent stdio` ACP；推理需能访问 auth.x.ai（外网代理可用）且 OAuth 登录未过期。过期时请通过 Login-Grok.cmd 或设置 HTTPS_PROXY 后重登。');
     }
+  }
+
+  // 3.5) 登录态复用检查：先看 T3 探测缓存（ready=已复用），再看本机已有凭据文件；都没有才标「需用户登录」
+  const loginStatus = {};
+  const localCredChecks = {
+    zcode: () => [[path.join(APPDATA, 'ZCode'), 'ZCode 桌面版登录数据'], [path.join(APPDATA, 'chatglm'), 'ChatGLM 登录数据']],
+    doubao: () => [[path.join(LOCALAPPDATA, 'doubao_cli', 'doubao-cli-pc-login'), '豆包 CLI 本机登录目录']],
+    teleagent: () => [
+      [path.join(HOME, '.local', 'share', 'TeleAgent', 'current-owner.json'), 'TeleAgent 本机账号'],
+      [path.join(T3_DIR, 'providers', 'teleagent', '.oscrypt-key'), 'TeleAgent 解密密钥'],
+    ],
+    dsh: () => [[path.join(HOME, '.dsh', '.credentials.yaml'), 'DSH 凭据'], [path.join(HOME, '.dsh', '.env'), 'DSH 环境凭据']],
+    raccoon: () => [[path.join(HOME, '.box-agent', 'config', 'auth.json'), '小浣熊登录态']],
+    grok: () => [[path.join((detected.grok && detected.grok.grokHome) || path.join(HOME, '.grok'), 'auth.json'), 'Grok OAuth 凭据']],
+    scnet: () => [[path.join(HOME, '.sclaw', 'agent', 'auth.json'), 'SCnet 登录态'], [path.join(HOME, '.sclaw', 'agent', 'scnet-credentials'), 'SCnet 凭据']],
+    phanthy: () => [[path.join(HOME, '.phanthy-code', '.credentials.json'), 'Phanthy 凭据'], [path.join(HOME, '.phanthy-code', 'desktop'), 'PhanthyWork 桌面端数据']],
+    antigravity: () => [[path.join(HOME, '.gemini', 'antigravity'), 'Antigravity 登录数据'], [path.join(HOME, '.gemini', 'antigravity-cli'), 'Antigravity CLI 数据']],
+  };
+  for (const id of ALL_PROVIDERS) {
+    if (!detected[id]) continue;
+    const cache = readCacheStatus(id);
+    let info;
+    if (id === 'deveco') {
+      info = { state: 'optional', evidence: '默认停用（enabled:false），需要时双击 Login-DevEco.cmd 登录华为 ID 并改 enabled=true' };
+    } else if (id === 'workbuddy' || id === 'workbuddyai') {
+      const r = detected[id].reuse || { reused: false, evidence: '' };
+      if (cache && cache.status === 'ready') info = { state: 'reused', evidence: `T3 探测 status=ready（${r.evidence || '已复用登录态'}）` };
+      else if (r.reused) info = { state: 'reused', evidence: r.evidence + '（待 T3 启动确认）' };
+      else info = { state: 'need-login', evidence: '本机未找到可复用的 WorkBuddy 登录态' };
+    } else if (cache && cache.status === 'ready') {
+      info = { state: 'reused', evidence: 'T3 探测 status=ready（已复用本机登录态）' };
+    } else if (cache && ['warning', 'unauthenticated', 'error'].includes(cache.status)) {
+      const hit = (localCredChecks[id] ? localCredChecks[id]() : []).find(([p]) => exists(p));
+      info = hit
+        ? { state: 'need-login', evidence: `T3 探测 status=${cache.status}（本机有 ${hit[1]}，但未通过校验：需用户重登/授权，或检查余额/代理）` }
+        : { state: 'need-login', evidence: `T3 探测 status=${cache.status}（本机未找到登录态）` };
+    } else {
+      const hit = (localCredChecks[id] ? localCredChecks[id]() : []).find(([p]) => exists(p));
+      info = hit
+        ? { state: 'reused', evidence: `复用本机已有登录态：${hit[1]}（待 T3 启动确认）` }
+        : { state: 'need-login', evidence: '本机未找到已有登录态' };
+    }
+    loginStatus[id] = info;
+    summary.providers[id] = summary.providers[id] || {};
+    summary.providers[id].login = info;
   }
 
   // 4) TeleAgent kernel extraction + key extraction
@@ -1084,7 +1169,7 @@ async function main() {
   {
     const have = new Set(Object.keys(entries));
     const pick = (tier, skip = []) => resolveChain(TIER_CHAINS[tier].chain.filter((c) => !skip.includes(c.instanceId)), have);
-    const usable = (sel) => Boolean(sel && (BUILTIN_PROVIDERS.has(sel.instanceId) || have.has(sel.instanceId)));
+    const usable = (sel) => Boolean(sel && chainAvailable(sel.instanceId, have));
     if (!usable(settings.defaultModelSelection)) {
       const p = pick('M');
       if (p) {
@@ -1143,8 +1228,25 @@ async function main() {
       lines.push(`${idx++}. ${DISPLAY_NAMES[id]}  —— Provider ID: ${id}  ${note}`);
     }
     lines.push('');
-    lines.push('二、首次登录 / 账号说明');
+    lines.push('二、登录态复用与首次登录 / 账号说明');
     lines.push('------------------------------------------------------------');
+    lines.push('  原则：优先自动复用本机已有登录态（桌面版登录 / 本机凭据 / T3 探测 status=ready）；只有标 [需用户登录] 的才需要用户手动登录。');
+    {
+      const reusedIds = ALL_PROVIDERS.filter((id) => detected[id] && loginStatus[id] && loginStatus[id].state === 'reused');
+      const needIds = ALL_PROVIDERS.filter((id) => detected[id] && loginStatus[id] && loginStatus[id].state === 'need-login');
+      if (reusedIds.length) {
+        lines.push('  [已复用本机登录态，无需操作]');
+        for (const id of reusedIds) lines.push(`    - ${id}：${loginStatus[id].evidence}`);
+      }
+      if (needIds.length) {
+        lines.push('  [需用户登录/授权]（先确认复用失败原因，再让用户按下方方式登录）');
+        for (const id of needIds) lines.push(`    - ${id}：${loginStatus[id].evidence}`);
+      } else {
+        lines.push('  [需用户登录/授权] 无（全部已复用本机登录态）');
+      }
+    }
+    lines.push('');
+    lines.push('  各 Provider 登录方式（仅 [需用户登录] 的按此操作）：');
     if (detected.doubao) lines.push('- 豆包 Doubao：双击 Login-Doubao.cmd，用豆包 App 或飞书 App 扫码（不要用微信）。');
     if (detected.workbuddy) lines.push('- WorkBuddy (国内版)：双击 Login-WorkBuddy.cmd，浏览器完成 workbuddy.cn 登录。');
     if (detected.workbuddyai) lines.push('- WorkBuddy AI (国际版)：双击 Login-WorkBuddyAI.cmd，浏览器完成 workbuddy.ai 登录。');
@@ -1213,7 +1315,7 @@ async function main() {
       const have = new Set(Object.keys(entries));
       lines.push(`  ${t.label}`);
       t.chain.forEach((c, i) => {
-        const ok = (BUILTIN_PROVIDERS.has(c.instanceId) || have.has(c.instanceId)) ? '[本机可用]' : '[本机缺失]';
+        const ok = chainAvailable(c.instanceId, have) ? '[本机可用]' : '[本机缺失]';
         lines.push(`    ${i + 1}. ${c.instanceId}/${c.model}  (${c.risk}${c.restricted ? '，仅手动允许时使用' : ''})  ${ok}`);
       });
       const p = resolveChain(t.chain, have);
@@ -1268,6 +1370,12 @@ async function main() {
   for (const tier of ['S', 'M', 'L']) {
     const r = summary.providers['tier_' + tier];
     log(`  tier ${tier.padEnd(7)} ${r ? `${r.resolved} (risk ${r.risk})` : '未解析（无可用 Provider）'}`);
+  }
+  {
+    const reused = ALL_PROVIDERS.filter((id) => summary.providers[id] && summary.providers[id].login && summary.providers[id].login.state === 'reused');
+    const need = ALL_PROVIDERS.filter((id) => summary.providers[id] && summary.providers[id].login && summary.providers[id].login.state === 'need-login');
+    if (reused.length) log(`  login reused: ${reused.join(', ')}`);
+    if (need.length) log(`  need login  : ${need.join(', ')}`);
   }
   log(`  files written: ${summary.written.length}`);
   if (summary.warnings.length) {

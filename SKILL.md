@@ -65,7 +65,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | `--no-set-env` | 不设置用户环境变量 `T3CODE_HOME` |
 | `--json` | 输出机器可读摘要 |
 
-部署脚本执行流程：检测/安装 T3 Code → 准备 `runtime/node.exe` → 检测各 Agent 安装路径（**全固定盘扫描，不限定 C/D/E 盘**，含 Python / uiautomation）→ 解包 TeleAgent 内核并提取 OSCrypt 密钥 → 渲染桥接器/启动器/登录脚本/产品快照/工作流/模型分级助手 → 合并写入 `home/userdata/settings.json` 的 `providerInstances`（补 `workflowsEnabled: true`，并按「缺省层级链」用本机可用 Provider 填/修 `defaultModelSelection`、`fallbackModelSelection`、`textGenerationModelSelection`）→ 生成 `多Agent使用说明.txt`（含第八节缺省层级）→ 设置 `T3CODE_HOME` → 启动并校验各 Provider 状态缓存。
+部署脚本执行流程：检测/安装 T3 Code → 准备 `runtime/node.exe` → 检测各 Agent 安装路径（**全固定盘扫描，不限定 C/D/E 盘**，含 Python / uiautomation）→ 解包 TeleAgent 内核并提取 OSCrypt 密钥 → **登录态复用检查**（T3 缓存 `ready` 或本机已有凭据即复用；WorkBuddy 隔离 profile 自动复制本机 auth `.info`；复用不到才标「需用户登录」）→ 渲染桥接器/启动器/登录脚本/产品快照/工作流/模型分级助手 → 合并写入 `home/userdata/settings.json` 的 `providerInstances`（补 `workflowsEnabled: true`，并按「缺省层级链」用本机可用 Provider 填/修 `defaultModelSelection`、`fallbackModelSelection`、`textGenerationModelSelection`）→ 生成 `多Agent使用说明.txt`（含第二节登录态复用结果与第八节缺省层级）→ 设置 `T3CODE_HOME` → 启动并校验各 Provider 状态缓存（summary 输出 `login reused:` / `need login:` 两行）。
 
 > **跨盘检测说明**：脚本用 `fixedDrives()` 枚举所有存在的盘符（C..Z），一次性建立「盘根 + 下一层（含 `Program Files`）」的目录索引，再按应用目录名匹配（如 `ZCode`、`teleagent`、`PhanthyWork`、`raccoon-ai`、`商汤小浣熊`、`scnet-client`、`grok`、`antigravity`、`WorkBuddyAI`/`workbuddy`）。所以装在 `F:\Apps\ZCode`、`G:\Program Files\PhanthyWork`、`H:\teleagent` 都能识别；仍支持环境变量覆盖（`PHANTHY_ACP_EXE`、`PHANTHY_EXE`、`GROK_ACP_EXE`、`SCNET_APP_EXE`、`ANTIGRAVITY_ACP_EXE`、`T3_PYTHON`）和 `where` 兜底。跳过的系统目录：`Windows`、`Users`、`ProgramData`、`$Recycle.Bin`、`System Volume Information`、`node_modules` 等。
 
@@ -166,7 +166,23 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 
 ## 部署后必须做的事
 
-1. **引导用户完成需要登录的 Provider**：双击 `T3_DIR` 下的 `Login-*.cmd`（由资源管理器/用户本人执行，不要在沙箱终端里直接拉起）。ZCode / TeleAgent / dsh / 小浣熊 通常复用现有登录态，无需重登。Phanthy 桌面 UI 桥需要 PhanthyWork 桌面端已登录并保持运行。
+0. **登录态复用优先（先复用，再谈登录）**：部署脚本会先判断哪些 Provider 已经能复用本机登录态——依据是 `T3_HOME/caches/<id>.json` 的 `status: "ready"`（说明本机登录态已被 T3 验证可用）或本机已有凭据文件（见下表）；WorkBuddy 双版本会把本机已有的 `workbuddy-desktop(-ai).info` 复制进隔离 profile，不用重登。summary 里的 `login reused:` 一行就是已复用的 Provider，**这些不要再去让用户扫码/登录**；只有 `need login:` 里的（或 `多Agent使用说明.txt` 第二节标 `[需用户登录/授权]` 的）才需要用户操作，并且先说明原因（未找到本机登录态 / 缓存 status=warning|unauthenticated / 账号 402 余额不足 / 代理不通）再给对应 `Login-*.cmd`。部署/排查时若发现登录态其实可复用（比如本机桌面版已登录），优先复用而不是让用户重新扫码。
+
+| Provider | 复用的本机登录态 / 凭据 |
+|---|---|
+| `zcode` | ZCode 桌面版登录数据（`%APPDATA%\ZCode`） |
+| `doubao` | `%LOCALAPPDATA%\doubao_cli\doubao-cli-pc-login` |
+| `workbuddy` / `workbuddyai` | 隔离 profile 的 auth `.info`；缺失时自动从 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop(-ai).info` 或 `~/.workbuddy-ai/auth/` 复制 |
+| `teleagent` | `~/.local/share/TeleAgent/current-owner.json` + `providers/teleagent/.oscrypt-key`（自动解密） |
+| `dsh` | `~/.dsh/.credentials.yaml` / `~/.dsh/.env`（DSH_HOME 共享） |
+| `raccoon` | `~/.box-agent/config/auth.json` |
+| `grok` | `<grokHome>/auth.json`（`~/.grok/auth.json` 或 `D:\grok\home\auth.json`） |
+| `scnet` | `~/.sclaw/agent/auth.json`、`scnet-credentials`、`%APPDATA%\scnet-client\cli\runtime.json` |
+| `phanthy` | `~/.phanthy-code/.credentials.json` + PhanthyWork 桌面端已登录（UI 桥复用桌面账号） |
+| `antigravity` | `~/.gemini/antigravity`（需 OAuth 有效且代理能通 Google） |
+| `deveco` | 默认停用（`enabled:false`），需要时再登录华为 ID |
+
+1. **只在复用不到时引导用户登录**：双击 `T3_DIR` 下的 `Login-*.cmd`（由资源管理器/用户本人执行，不要在沙箱终端里直接拉起）。ZCode / TeleAgent / dsh / 小浣熊 / Grok / SCnet / 豆包 通常可直接复用本机登录态，无需重登。Phanthy 桌面 UI 桥需要 PhanthyWork 桌面端已登录并保持运行。
 2. **启动 T3**：双击 `Start-T3-Clean.cmd`（或已打开的 T3 桌面端会热加载 `settings.json`）。等 5–15 秒让 T3 完成各 Provider 探测，读取 `T3_DIR/home/caches/<id>.json`，确认 `status: "ready"` 与模型列表。
 3. **验证真实对话**（在 T3 运行前提下）：
    ```bash
@@ -181,6 +197,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 ## 关键纪律（必须遵守）
 
 - **先问主控机再搭任务**：每个任务必须先让用户确认主控机（本机/远端环境），未确认不建项目、线程、工作流。
+- **登录态复用优先**：先查 `caches/<id>.json` 是否 `ready` 与本机凭据文件（见「部署后必须做的事」第 0 条），能复用就复用、不打扰用户；确实复用不到（或缓存显示 `warning`/`unauthenticated`、账号 402/封停、代理不通）才让用户登录，并说清原因和对应 `Login-*.cmd`。不替用户扫码/填账号/密码。
 - **干净环境启动 T3**：T3 及所有 Agent 子进程必须由 `Start-T3-Clean.cmd` / `launch-t3-clean.mjs` / 资源管理器启动，不能从带沙箱的 AI 终端直接裸跑，否则会继承 `CODEBUDDY_*`、`HTTP_PROXY`、`NODE_OPTIONS`、`BASH_ENV` 等导致 `Authentication required`、`setProxy instanceof URL` 或探针失败。
 - **隔离登录态**：WorkBuddy 双版本必须注入隔离 `USERPROFILE`（`FileAuthenticationStorage` 认 `os.homedir()` 而非 `CODEBUDDY_CONFIG_DIR`）；TeleAgent 内核数据用独立 `XDG_DATA_HOME`；dsh 不改全局 `settings.yaml` 默认模型，只在包装器内自动切模型。
 - **受限客户端只做纯前端委派**：见「风控与纯前端任务委派边界」；违反则可能触发平台风控。

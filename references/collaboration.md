@@ -166,3 +166,34 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 - 触发：`$` 原生提及（插入 `$name `）；`:` 读取 `SKILL.md` 全文插入草稿（全 Provider 通用）；`/skill:name` 走 Provider 原生投递。
 - 各 Provider 原生技能目录：`~/.claude/skills`（claudeAgent）、`~/.agents/skills`（doubao）、`~/.zcode/skills`（zcode）、`~/.dsh/skills`（dsh）、`~/.box-agent/skills`（raccoon）、`~/.phanthy-code/skills`（phanthy）；WorkBuddy 走隔离 profile 内置插件。
 - 项目级落点 `.qoder/skills`、`.zcode/skills`、`.workbuddy/skills`、`.dsh/skills` 只对各自 CLI 生效；T3 全 Provider 可见需 `.claude/skills` 或 `.agents/skills`。
+
+## 7. 登录态复用（先复用本机登录态，复用不到再让用户登录）
+
+### 7.1 判定顺序（`deploy.mjs` 的 3.5 步，summary 输出 `login reused:` / `need login:`）
+
+1. `T3_HOME/caches/<id>.json` 的 `status === "ready"` → **已复用**（T3 已验证本机登录态可用）。
+2. `status` 为 `warning` / `unauthenticated` / `error` → **需用户处理**（说明原因：登录态过期 / 未授权 / 余额不足 / 代理不通）。
+3. 无缓存（T3 未跑过）→ 查本机凭据文件，存在即 **已复用（待 T3 启动确认）**，不存在才 **需用户登录**。
+
+### 7.2 各 Provider 复用来源
+
+| Provider | 复用来源（只读本机，不打印内容） | 说明 |
+|---|---|---|
+| `zcode` | `%APPDATA%\ZCode`（桌面版登录） | 桥接器直接调 `zcode.cjs`，沿用桌面版登录 |
+| `doubao` | `%LOCALAPPDATA%\doubao_cli\doubao-cli-pc-login` | 豆包 CLI 本机登录目录；失效再 `Login-Doubao.cmd` |
+| `workbuddy` / `workbuddyai` | 隔离 profile `providers/profiles/workbuddy-{cn,ai}-home/AppData/Local/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop(-ai).info` | 缺失时 `deploy.mjs` 自动从 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\` 或 `~/.workbuddy-ai/auth/` 复制，实现免重登复用 |
+| `teleagent` | `~/.local/share/TeleAgent/current-owner.json` + `providers/teleagent/.oscrypt-key` | 自动 DPAPI 解密桌面版 token |
+| `dsh` | `~/.dsh/.credentials.yaml`、`~/.dsh/.env` | `DSH_HOME` 共享本机登录与配置 |
+| `raccoon` | `~/.box-agent/config/auth.json` | 复用桌面版登录态 |
+| `grok` | `<grokHome>/auth.json`（`~/.grok/auth.json` 或 `D:\grok\home\auth.json`） | OAuth 过期才需 `Login-Grok.cmd`（需代理通 `auth.x.ai`） |
+| `scnet` | `~/.sclaw/agent/auth.json`、`scnet-credentials`、`%APPDATA%\scnet-client\cli\runtime.json` | 复用「计算服务」客户端登录；推理另需账户余额（0 余额 402） |
+| `phanthy` | `~/.phanthy-code/.credentials.json` + PhanthyWork 桌面端已登录 | UI 桥直接用桌面端账号，桌面端保持运行即可 |
+| `antigravity` | `~/.gemini/antigravity` | 需 OAuth 有效且代理通 Google；缓存 `warning` 即需用户授权 |
+| `deveco` | 默认停用（`enabled:false`） | 需要时 `Login-DevEco.cmd` 并改 `enabled:true` |
+
+### 7.3 对 Agent 的行为要求
+
+- 先读 `多Agent使用说明.txt` 第二节或 summary 的 `login reused:` / `need login:`，**`login reused` 的 Provider 不要再去让用户扫码/登录**。
+- 只有 `need login` 的才引导用户：说明「哪一项 + 为什么复用不到 + 双击哪个 `Login-*.cmd`」，不替用户扫码、不填账号密码。
+- 登录后让用户重启 T3（或等热探测）再核对 `caches/<id>.json` 的 `status`；仍失败先查代理/余额/账号状态，不要反复让用户重登。
+- 换机器/迁移时同样先复用：把本机已有登录态当默认前提，禁止一上来就要求全量重新登录。

@@ -10,7 +10,7 @@
 
 | # | 能力 | 说明 |
 |---|---|---|
-| 1 | **一键接入 12 个 Agent** | 自动检测本机安装的 Agent 桌面端/CLI，渲染桥接器与启动器，合并写入 T3 `settings.json` 的 `providerInstances`，并生成各 `Login-*.cmd` 与 `Start-T3-Clean.cmd` |
+| 1 | **一键接入 12 个 Agent** | 自动检测本机安装的 Agent 桌面端/CLI，渲染桥接器与启动器，合并写入 T3 `settings.json` 的 `providerInstances`，并生成各 `Login-*.cmd` 与 `Start-T3-Clean.cmd`；**登录态优先自动复用本机已有登录**（T3 缓存 `ready` 或本机凭据；WorkBuddy 自动复制 auth `.info`），复用不到才标「需用户登录」 |
 | 2 | **全固定盘检测** | 枚举所有盘符（C..Z），按应用目录名扫描（含 `<盘>:\Program Files\<应用>`），装在 F/G/H 等任意盘都能识别；不传 `--t3-dir` 时还会自动寻找 `T3Code` 目录 |
 | 3 | **缺省 Agent 降级链** | S/M/L 三档各有一条候选链，缺谁自动换下一个（官方直连优先 → 受限客户端兜底 → 第三方中转按缓存跳过）；部署时按本机可用 Provider 自动回填默认/兜底/文本生成模型 |
 | 4 | **模型分级 durable workflows** | 写入 `home/workflows/tiered-delivery.ts`（S 规划 → M 执行 → S 复核 → L 汇总）与 `quick-task.ts`（L 档单步），配 `tools/t3-model-tier.mjs` 做档位解析、线程切档、上下文压缩 |
@@ -90,7 +90,7 @@ T3_DIR/
 
 ## 部署后
 
-1. 需要登录的 Agent：双击 `T3_DIR` 下对应 `Login-*.cmd`（不要在沙箱 AI 终端里直接拉起）。
+1. **登录态复用优先**：部署 summary 会输出 `login reused:`（已复用本机登录态，无需操作）与 `need login:`（复用不到，需用户处理）；`多Agent使用说明.txt` 第二节逐项列出依据。只有 `need login` 的 Provider 才需要用户双击对应 `Login-*.cmd`（不要在沙箱 AI 终端里直接拉起）。
 2. 双击 `Start-T3-Clean.cmd` 启动 T3（必须干净环境启动，避免沙箱 `CODEBUDDY_*` / `HTTP_PROXY` / `NODE_OPTIONS` 污染）。
 3. 等 T3 自动探测，检查 `T3_DIR/home/caches/<provider>.json` 的 `status: "ready"`。
 4. 并行/委派示例：
@@ -102,6 +102,14 @@ t3 thread start "D:\your-repo" "任务说明" --provider teleagent --model chat-
 node E:\T3Code\tools\t3-model-tier.mjs workflow tiered-delivery "D:\your-repo" "要实现的需求"
 ```
 
+## 登录态复用
+
+部署与使用都遵循「**先复用本机已有登录态，复用不到再让用户登录**」：
+
+- 判定：`home/caches/<id>.json` 的 `status: "ready"` → 已复用；`warning/unauthenticated/error` → 需处理（会说明原因）；无缓存则查本机凭据文件（ZCode 桌面数据、`%LOCALAPPDATA%\doubao_cli\doubao-cli-pc-login`、`~/.dsh/.credentials.yaml`、`~/.box-agent/config/auth.json`、`~/.grok/auth.json`、`~/.sclaw/agent/auth.json`、`~/.phanthy-code/.credentials.json`、`~/.gemini/antigravity`、TeleAgent 本机账号等）。
+- WorkBuddy 国内版/国际版：隔离 profile 无登录态时，自动从 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\` 或 `~/.workbuddy-ai/auth/` 复制 `workbuddy-desktop(-ai).info`，免重登。
+- Agent 行为约定：`login reused` 的 Provider 不再打扰用户；只有 `need login` 的才说明「哪一项 + 为什么复用不到 + 双击哪个 `Login-*.cmd`」，不替用户扫码/填账号。
+
 ## 仓库结构
 
 - `SKILL.md`：Agent 技能入口（触发条件、部署流程、主控机询问、任务搭建、缺省层级、风控边界、Provider 矩阵）。
@@ -109,7 +117,7 @@ node E:\T3Code\tools\t3-model-tier.mjs workflow tiered-delivery "D:\your-repo" "
 - `scripts/extract-teleagent-key.py`：Windows DPAPI 提取 TeleAgent OSCrypt 密钥。
 - `scripts/templates/`：桥接器 / 启动器 / 登录脚本 / 工作流 / 模型分级助手模板（`{{T3_DIR}}` 等占位符由 deploy 渲染）。
 - `assets/`：WorkBuddy 双版本产品端点快照。
-- `references/`：`architecture.md`（架构与热加载）、`collaboration.md`（多机协作/主控机/任务搭建/降级链/技能机制/纯前端委派）、`provider-protocols.md`（各 Provider 协议细节）、`troubleshooting.md`（故障排查表）。
+- `references/`：`architecture.md`（架构与热加载）、`collaboration.md`（多机协作/主控机/任务搭建/降级链/技能机制/纯前端委派/登录态复用）、`provider-protocols.md`（各 Provider 协议细节）、`troubleshooting.md`（故障排查表）。
 
 ## 说明与注意
 
