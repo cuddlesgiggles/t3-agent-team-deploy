@@ -140,14 +140,6 @@ const args = parseArgs(process.argv.slice(2));
 const HOME = path.resolve(args.home);
 let T3_DIR = path.resolve(args.t3Dir);
 let T3_HOME = path.join(T3_DIR, 'home');
-// If --t3-dir wasn't given explicitly and the default doesn't exist, look for T3Code on any fixed drive.
-if (!args.t3DirExplicit && !exists(T3_DIR)) {
-  const hit = scanDrivesFor(/^t3code$/i, { maxDepth: 1 }).find((p) => isDir(p));
-  if (hit) {
-    T3_DIR = path.resolve(hit);
-    T3_HOME = path.join(T3_DIR, 'home');
-  }
-}
 const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
 const USER = process.env.USERNAME || path.basename(HOME) || 'user';
@@ -234,6 +226,14 @@ function driveDirsFor(names, { extra = [] } = {}) {
   for (const p of extra) add(p);
   for (const p of driveDirIndex()) if (re.test(path.basename(p))) add(p);
   return out;
+}
+// If --t3-dir wasn't given explicitly and the default doesn't exist, look for a T3Code dir on any fixed drive.
+if (!args.t3DirExplicit && !exists(T3_DIR)) {
+  const hit = driveDirsFor(['t3code', 'T3Code', 'T3 Code']).find((p) => isDir(p));
+  if (hit) {
+    T3_DIR = path.resolve(hit);
+    T3_HOME = path.join(T3_DIR, 'home');
+  }
 }
 const ensureDir = (p) => fs.mkdirSync(p, { recursive: true });
 const log = (...a) => { if (!args.json) console.log(...a); };
