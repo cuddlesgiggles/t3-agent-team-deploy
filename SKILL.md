@@ -54,7 +54,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 
 | 参数 | 作用 |
 |---|---|
-| `--t3-dir <dir>` | 部署目录，默认 `E:\T3Code` |
+| `--t3-dir <dir>` | 部署目录，默认 `E:\T3Code`；**未显式指定且默认路径不存在时，会自动在所有固定盘（C..Z）里找 `T3Code` 目录** |
 | `--only id1,id2` / `--skip id` | 只部署/跳过指定 Provider（`zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco,antigravity,phanthy,scnet,grok`） |
 | `--install-missing` | 自动 `npm i -g` 补装缺失的 dsh / 豆包 CLI；自动下载 CodeBuddy / Antigravity `agy.exe`；为 Phanthy UI 桥 `pip install uiautomation` |
 | `--no-download-agy` | 禁止自动下载 Antigravity `agy.exe`（约 317MB） |
@@ -65,7 +65,9 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | `--no-set-env` | 不设置用户环境变量 `T3CODE_HOME` |
 | `--json` | 输出机器可读摘要 |
 
-部署脚本执行流程：检测/安装 T3 Code → 准备 `runtime/node.exe` → 检测各 Agent 安装路径（含 Python / uiautomation）→ 解包 TeleAgent 内核并提取 OSCrypt 密钥 → 渲染桥接器/启动器/登录脚本/产品快照/工作流/模型分级助手 → 合并写入 `home/userdata/settings.json` 的 `providerInstances`（并补 `workflowsEnabled: true`）→ 生成 `多Agent使用说明.txt` → 设置 `T3CODE_HOME` → 启动并校验各 Provider 状态缓存。
+部署脚本执行流程：检测/安装 T3 Code → 准备 `runtime/node.exe` → 检测各 Agent 安装路径（**全固定盘扫描，不限定 C/D/E 盘**，含 Python / uiautomation）→ 解包 TeleAgent 内核并提取 OSCrypt 密钥 → 渲染桥接器/启动器/登录脚本/产品快照/工作流/模型分级助手 → 合并写入 `home/userdata/settings.json` 的 `providerInstances`（补 `workflowsEnabled: true`，并按「缺省层级链」用本机可用 Provider 填/修 `defaultModelSelection`、`fallbackModelSelection`、`textGenerationModelSelection`）→ 生成 `多Agent使用说明.txt`（含第八节缺省层级）→ 设置 `T3CODE_HOME` → 启动并校验各 Provider 状态缓存。
+
+> **跨盘检测说明**：脚本用 `fixedDrives()` 枚举所有存在的盘符（C..Z），一次性建立「盘根 + 下一层（含 `Program Files`）」的目录索引，再按应用目录名匹配（如 `ZCode`、`teleagent`、`PhanthyWork`、`raccoon-ai`、`商汤小浣熊`、`scnet-client`、`grok`、`antigravity`、`WorkBuddyAI`/`workbuddy`）。所以装在 `F:\Apps\ZCode`、`G:\Program Files\PhanthyWork`、`H:\teleagent` 都能识别；仍支持环境变量覆盖（`PHANTHY_ACP_EXE`、`PHANTHY_EXE`、`GROK_ACP_EXE`、`SCNET_APP_EXE`、`ANTIGRAVITY_ACP_EXE`、`T3_PYTHON`）和 `where` 兜底。跳过的系统目录：`Windows`、`Users`、`ProgramData`、`$Recycle.Bin`、`System Volume Information`、`node_modules` 等。
 
 ## Provider 接入矩阵
 
@@ -114,14 +116,39 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 
 ## 模型分级与工作流
 
-- 分级（本机 2026-12 实测，模型 slug 因账号/版本而异，先用 `t3-model-tier.mjs show` 核对）：
-  - S 档 最强（规划/复杂/复核）：`claudeAgent/claude-opus-5-6`（备选 `workbuddyai/gpt-6.3-astra`、`doubao/person-glm-5-4`）
-  - M 档 中等（执行/日常编码）：`doubao/person-deepseek-v4-1-flash-261017`（备选 `teleagent/chat-pro`、`workbuddyai/deepseek-v4.1-flash`）
-  - L 档 低耗/免费（简单问题/标题等文本生成/压缩上下文）：`doubao/seed-lite-7b`（备选 `teleagent/chat-nano`、`workbuddyai/hy4flash-free`、`phanthy/Phai-A1`）
-- `settings.json` 全局键：`defaultModelSelection`（新线程默认，建议 M 档）、`fallbackModelSelection`（兜底）、`textGenerationModelSelection`（标题等文本生成，建议 L 档）、`backgroundCompactionEnabled: true`、`idleCompaction: "onReturn"`、`workflowsEnabled: true`。
+- 每档是一条**降级链**（缺谁自动换下一个，见下节「缺省 Agent 的应对层级」）：
+  - S 档 最强（规划/复核/复杂推理）：`claudeAgent/claude-opus-5-6` → `teleagent/chat-flagship` → `scnet/GLM-5.4` → `zcode/zcode-default` → `workbuddyai/gpt-6.3-astra` → `doubao/person-glm-5-4` → `workbuddy/glm-5.4` → `raccoon/sn-sensenova-6-9-flash`
+  - M 档 中等（执行/日常编码）：`teleagent/chat-pro` → `scnet/DeepSeek-V4.1-Flash-261214` → `zcode/zcode-default` → `claudeAgent/claude-sonnet-5-6` → `doubao/person-deepseek-v4-1-flash-261017` → `workbuddyai/deepseek-v4.1-flash` → `workbuddy/deepseek-v4.1-flash` → `raccoon/sn-deepseek-v4-1-flash-1214`
+  - L 档 低耗/免费（简单问题/标题等文本生成/压缩上下文）：`teleagent/chat-nano` → `scnet/GLM-5.3-Flash` → `zcode/zcode-default` → `workbuddyai/hy4flash-free` → `workbuddy/hy4flash-free` → `doubao/seed-lite-7b` → `raccoon/sn-sensenova-6-8-flash-lite` → `phanthy/Phai-A1`（受限，需 `--allow-restricted`）
+- `settings.json` 全局键：`defaultModelSelection`（新线程默认，取 M 档链首选）、`fallbackModelSelection`（兜底，M 档链次选）、`textGenerationModelSelection`（标题等文本生成，取 L 档链首选）、`backgroundCompactionEnabled: true`、`idleCompaction: "onReturn"`、`workflowsEnabled: true`。部署脚本会按本机实际可用 Provider 自动填入；已配置但本机缺失/停用的会自动替换并给出 warning。
 - 定义文件：`<T3_HOME>/workflows/tiered-delivery.ts`、`quick-task.ts`（文件名需匹配 `[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)`；注册成功后服务日志 `server.trace.ndjson` 有 `Workflows registered`）。
-- 助手脚本：`node <T3_DIR>/tools/t3-model-tier.mjs show | use <S|M|L> <threadId> | compact <threadId> [--restore S|M|L] | workflow <name> <project> <task>`。
+- 助手脚本：`node <T3_DIR>/tools/t3-model-tier.mjs show | plan | resolve <S|M|L> | use <S|M|L> <threadId> | compact <threadId> [--restore S|M|L] | workflow <name> <project> <task>`；`workflow` 会自动把解析后的档位模型填进 `planModel/executeModel/reviewModel/summaryModel`。
 - 压缩上下文用**线程当前模型**：先 `compact` 把线程切到 L 档，压缩完再 `use` 切回。
+
+## 缺省 Agent 的应对层级（缺谁换谁）
+
+不同电脑装的 Agent 不一样，必须按「层级链 + 能力降级」工作，不能假设某个 Provider 一定存在。
+
+**1) 档位解析规则**（`t3-model-tier.mjs plan|resolve`，部署时也按同一规则填 settings）：
+
+- 可用 = `settings.json` 已接入且 `enabled !== false` + `caches/<id>.json` 状态为 `ready`（或 T3 未启动、无缓存时仅按已接入判定）+ 模型列表含该 slug；`claudeAgent`/`codex` 属内置，**必须有 `ready` 缓存才算可用**。
+- 链上从上到下取第一个可用项；全不可用时兜底从任意可用 Provider 取默认模型（`phanthy` 桌面 UI 桥永远不自动选，除非 `--allow-restricted`）。
+- **风险顺序**：A 官方直连排在前面；B 受限客户端只作兜底且只接纯前端任务；C 第三方中转（claudeAgent）按 key 有效性自动跳过；R 桌面 UI 桥默认禁用自动选中。
+
+**2) 缺失场景的固定安排**：
+
+| 缺失情况 | 工作安排 |
+|---|---|
+| 缺 `claudeAgent`（中转 key 失效/未配置） | S 档降到 `teleagent/chat-flagship`（A 类官方）；再缺则 `scnet/GLM-5.4` → `zcode/zcode-default` |
+| 缺 `doubao` | M 档仍由 `teleagent/chat-pro` → `scnet` → `zcode` 兜住；L 档 `teleagent/chat-nano` → `scnet/GLM-5.3-Flash` → `zcode` |
+| 缺 `teleagent` | M 档降到 `scnet/DeepSeek-V4.1-Flash-261214` → `zcode/zcode-default` → `claudeAgent/claude-sonnet-5-6` |
+| 缺 `scnet` / `zcode` / `raccoon` / `grok` / `antigravity` / `deveco` | 不影响团队，只少一个通道；链会自动跳过 |
+| 缺 `phanthy`（或桌面端未开 / 缺 Python+uiautomation） | 不做纯前端 UI 委派，该能力直接跳过；其余流程照常 |
+| 只剩 1 个 Provider | S/M/L 三档全部落到它（用它可用模型挑最强/最省）；若只剩受限客户端，则只接纯前端任务，编码/测试改人工或补接官方通道 |
+| 只剩受限客户端（B/R）且任务是编码/测试 | **不硬派**：告知用户需补接官方通道（zcode/teleagent/scnet/dsh）或改人工执行 |
+| 某 Provider 临时故障（未登录 / 402 余额不足 / key 过期） | 解析器跳过它；已开线程用 `t3-model-tier.mjs use <档> <threadId>` 切到解析后的可用模型继续 |
+
+**3) 部署后自检**：`node <T3_DIR>/tools/t3-model-tier.mjs show`（三档链上每个候选 ✓/✗ 与本机解析结果），`多Agent使用说明.txt` 第八节会按本机已接入的 Provider 标注 `[本机可用]/[本机缺失]`。
 
 ## 技能（Skill）机制
 
@@ -170,7 +197,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 
 ## 脚本清单
 
-- `scripts/deploy.mjs`：一键检测 + 安装 + 配置 + 校验 + 冒烟测试主程序。
+- `scripts/deploy.mjs`：一键检测 + 安装 + 配置 + 校验 + 冒烟测试主程序（全固定盘扫描 Agent 安装目录；按缺省层级链解析并回填默认/兜底/文本生成模型；`多Agent使用说明.txt` 自动生成第八节缺省层级）。
 - `scripts/extract-teleagent-key.py`：从 TeleAgent `Local State` 通过 Windows DPAPI 提取 OSCrypt AES 密钥（写 `.oscrypt-key`，不打印密钥/令牌明文）。
 - `scripts/templates/`：桥接器与启动器模板（`zcode-acp.mjs`、`teleagent-acp.mjs`、`scnet-acp.mjs`、`codebuddy-edition-launcher.mjs`、`codebuddy-edition-login.mjs`、`dsh-acp-launcher.mjs`、`raccoon-acp-launcher.mjs`、`antigravity-acp-launcher.mjs`、`phanthy-acp-launcher.mjs`、`phanthy-ui-acp.py`、`grok-acp-launcher.mjs`、`launch-t3-clean.mjs`、`t3-model-tier.mjs`、`tiered-delivery.ts`、`quick-task.ts`、`Login-*.cmd.tpl`、`Start-T3-Clean.cmd.tpl`）。新增占位符：`{{ANTIGRAVITY_AGY_EXE}}`、`{{PHANTHY_EXE}}`、`{{PHANTHY_APP_EXE_WIN}}`、`{{PYTHON_EXE}}`、`{{GROK_EXE}}`、`{{GROK_HOME}}`、`{{SCNET_APP_EXE}}`、`{{APPDATA_FWD}}`、`{{T3_CLI_EXE_FWD}}`、`{{T3_HOME_FWD}}` 及对应 `_WIN` 版本。
 - `assets/workbuddy-cn-product.json`、`assets/workbuddy-ai-product.json`：WorkBuddy 双版本产品端点快照，用于锁定站点与模型。

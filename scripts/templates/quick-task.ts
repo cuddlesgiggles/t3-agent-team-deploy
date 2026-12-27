@@ -3,6 +3,7 @@
 // 启动方式（project 填「主控机」上的项目路径）：
 //   t3 workflow start quick-task --key <唯一key> --input "{\"project\":\"D:\\\\your-project\",\"task\":\"你的简单问题\"}"
 // 可选覆盖模型：model = "instanceId/model"（例如 "teleagent/chat-pro"、"workbuddyai/hy4flash-free"）。
+// 缺省场景请用 t3-model-tier.mjs workflow quick-task 启动：会自动带入 L 档降级链在本机解析出的可用模型。
 
 const DEFAULT_L = { instanceId: "doubao", model: "seed-lite-7b" };
 

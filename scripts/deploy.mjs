@@ -40,9 +40,62 @@ const DISPLAY_NAMES = {
   grok: 'Grok (xAI Build)',
 };
 
+// ---- 缺省 Agent 层级（降级链）：某台电脑缺某个 Agent 时，按链自动换下一个 ----
+// risk: A=官方直连(可常规委派)  B=受限客户端(仅纯前端任务委派)  C=第三方中转  R=桌面UI桥(受限+人工在场)
+const TIER_CHAINS = {
+  S: {
+    label: 'S 档 最强（规划 / 复核 / 复杂推理）',
+    chain: [
+      { instanceId: 'claudeAgent', model: 'claude-opus-5-6', risk: 'C' },
+      { instanceId: 'teleagent', model: 'chat-flagship', risk: 'A' },
+      { instanceId: 'scnet', model: 'GLM-5.4', risk: 'A' },
+      { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
+      { instanceId: 'workbuddyai', model: 'gpt-6.3-astra', risk: 'B' },
+      { instanceId: 'doubao', model: 'person-glm-5-4', risk: 'B' },
+      { instanceId: 'workbuddy', model: 'glm-5.4', risk: 'B' },
+      { instanceId: 'raccoon', model: 'sn-sensenova-6-9-flash', risk: 'B' },
+    ],
+  },
+  M: {
+    label: 'M 档 中等（执行 / 日常编码）',
+    chain: [
+      { instanceId: 'teleagent', model: 'chat-pro', risk: 'A' },
+      { instanceId: 'scnet', model: 'DeepSeek-V4.1-Flash-261214', risk: 'A' },
+      { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
+      { instanceId: 'claudeAgent', model: 'claude-sonnet-5-6', risk: 'C' },
+      { instanceId: 'doubao', model: 'person-deepseek-v4-1-flash-261017', risk: 'B' },
+      { instanceId: 'workbuddyai', model: 'deepseek-v4.1-flash', risk: 'B' },
+      { instanceId: 'workbuddy', model: 'deepseek-v4.1-flash', risk: 'B' },
+      { instanceId: 'raccoon', model: 'sn-deepseek-v4-1-flash-1214', risk: 'B' },
+    ],
+  },
+  L: {
+    label: 'L 档 低耗 / 免费（简单问题 / 标题等文本生成 / 压缩上下文）',
+    chain: [
+      { instanceId: 'teleagent', model: 'chat-nano', risk: 'A' },
+      { instanceId: 'scnet', model: 'GLM-5.3-Flash', risk: 'A' },
+      { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
+      { instanceId: 'workbuddyai', model: 'hy4flash-free', risk: 'B' },
+      { instanceId: 'workbuddy', model: 'hy4flash-free', risk: 'B' },
+      { instanceId: 'doubao', model: 'seed-lite-7b', risk: 'B' },
+      { instanceId: 'raccoon', model: 'sn-sensenova-6-8-flash-lite', risk: 'B' },
+      { instanceId: 'phanthy', model: 'Phai-A1', risk: 'R', restricted: true },
+    ],
+  },
+};
+const BUILTIN_PROVIDERS = new Set(['claudeAgent', 'codex']);
+// Pick the first chain entry whose provider is available on this machine (restricted entries skipped).
+function resolveChain(chain, have) {
+  for (const c of chain) {
+    if (c.restricted) continue;
+    if (BUILTIN_PROVIDERS.has(c.instanceId) || have.has(c.instanceId)) return c;
+  }
+  return null;
+}
 function parseArgs(argv) {
   const a = {
     t3Dir: process.env.T3CODE_DEPLOY_DIR || 'E:\\T3Code',
+    t3DirExplicit: Boolean(process.env.T3CODE_DEPLOY_DIR),
     only: null,
     skip: [],
     home: process.env.USERPROFILE || os.homedir(),
@@ -59,7 +112,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = () => argv[++i];
-    if (arg === '--t3-dir') a.t3Dir = next();
+    if (arg === '--t3-dir') { a.t3Dir = next(); a.t3DirExplicit = true; }
     else if (arg === '--only') a.only = next().split(',').map((s) => s.trim()).filter(Boolean);
     else if (arg === '--skip') a.skip = next().split(',').map((s) => s.trim()).filter(Boolean);
     else if (arg === '--home') a.home = next();
@@ -85,8 +138,16 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv.slice(2));
 const HOME = path.resolve(args.home);
-const T3_DIR = path.resolve(args.t3Dir);
-const T3_HOME = path.join(T3_DIR, 'home');
+let T3_DIR = path.resolve(args.t3Dir);
+let T3_HOME = path.join(T3_DIR, 'home');
+// If --t3-dir wasn't given explicitly and the default doesn't exist, look for T3Code on any fixed drive.
+if (!args.t3DirExplicit && !exists(T3_DIR)) {
+  const hit = scanDrivesFor(/^t3code$/i, { maxDepth: 1 }).find((p) => isDir(p));
+  if (hit) {
+    T3_DIR = path.resolve(hit);
+    T3_HOME = path.join(T3_DIR, 'home');
+  }
+}
 const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
 const USER = process.env.USERNAME || path.basename(HOME) || 'user';
@@ -95,6 +156,85 @@ const toFwd = (p) => String(p).replace(/\\/g, '/');
 const toWin = (p) => String(p).replace(/\//g, '\\');
 const exists = (p) => { try { return fs.existsSync(p); } catch { return false; } };
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+
+// ---- all fixed drives (agents may be installed on any drive, e.g. F:\) ----
+const DRIVE_SCAN_SKIP = new Set([
+  'windows', 'programdata', 'users', '$recycle.bin',
+  'system volume information', 'perflogs', 'recovery', 'config.msi', 'documents and settings',
+  'msocache', 'boot', 'efi', 'intel', 'amd', 'nvidia', 'drivers', 'onedrive', '$windows.~bt',
+  '$windows.~ws', '$sysreset', 'windows.old', 'node_modules', '.git', 'temp', 'tmp',
+]);
+let _fixedDrivesCache = null;
+function fixedDrives() {
+  if (process.platform !== 'win32') return ['/'];
+  if (_fixedDrivesCache) return _fixedDrivesCache;
+  const out = [];
+  for (let c = 67; c <= 90; c++) { // C..Z
+    const root = String.fromCharCode(c) + ':\\';
+    try { if (fs.existsSync(root)) out.push(root); } catch {}
+  }
+  _fixedDrivesCache = out.length ? out : ['C:\\'];
+  return _fixedDrivesCache;
+}
+function driveJoin(...rel) {
+  const out = [];
+  for (const d of fixedDrives()) out.push(path.join(d, ...rel));
+  return out;
+}
+function safeReaddir(dir) {
+  try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+}
+// Scan every fixed drive's root (depth-limited, skips system dirs) for entries whose name matches.
+function scanDrivesFor(nameRegex, { maxDepth = 2 } = {}) {
+  const hits = [];
+  const seen = new Set();
+  const walk = (dir, depth) => {
+    for (const e of safeReaddir(dir)) {
+      const full = path.join(dir, e.name);
+      if (nameRegex.test(e.name) && !seen.has(full)) { seen.add(full); hits.push(full); }
+      if (depth < maxDepth && e.isDirectory() && !DRIVE_SCAN_SKIP.has(e.name.toLowerCase())) walk(full, depth + 1);
+    }
+  };
+  for (const d of fixedDrives()) walk(d, 0);
+  return hits;
+}
+// Cached index of candidate install dirs on every fixed drive (drive root + one level down,
+// including "<drive>\Program Files\<app>"): built once, so each detect*() is just a filter.
+let _driveDirIndex = null;
+function driveDirIndex() {
+  if (_driveDirIndex) return _driveDirIndex;
+  const idx = [];
+  for (const d of fixedDrives()) {
+    for (const e of safeReaddir(d)) {
+      if (!e.isDirectory()) continue;
+      const full = path.join(d, e.name);
+      idx.push(full);
+      if (DRIVE_SCAN_SKIP.has(e.name.toLowerCase())) continue;
+      for (const c of safeReaddir(full)) {
+        if (c.isDirectory()) idx.push(path.join(full, c.name));
+      }
+    }
+  }
+  _driveDirIndex = idx;
+  return idx;
+}
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// All dirs on any fixed drive whose folder name matches one of `names` (case-insensitive),
+// plus explicit `extra` dirs (LOCALAPPDATA / Program Files locations).
+function driveDirsFor(names, { extra = [] } = {}) {
+  const re = new RegExp('^(?:' + names.map(escapeRe).join('|') + ')$', 'i');
+  const out = [];
+  const seen = new Set();
+  const add = (p) => {
+    if (!p) return;
+    const k = String(p).toLowerCase();
+    if (!seen.has(k)) { seen.add(k); out.push(p); }
+  };
+  for (const p of extra) add(p);
+  for (const p of driveDirIndex()) if (re.test(path.basename(p))) add(p);
+  return out;
+}
 const ensureDir = (p) => fs.mkdirSync(p, { recursive: true });
 const log = (...a) => { if (!args.json) console.log(...a); };
 const warn = (...a) => { if (!args.json) console.warn(...a); };
@@ -286,12 +426,18 @@ function ensureRuntimeNode() {
 // ---------------- Agent detection ----------------
 
 function detectZCode() {
-  const dirs = [
-    'D:\\ZCode', 'E:\\ZCode', 'C:\\Program Files\\ZCode', 'C:\\Program Files (x86)\\ZCode',
-    path.join(LOCALAPPDATA, 'Programs', 'ZCode'), path.join(LOCALAPPDATA, 'ZCode'),
-  ];
+  const dirs = driveDirsFor(['ZCode'], {
+    extra: [
+      path.join(LOCALAPPDATA, 'Programs', 'ZCode'), path.join(LOCALAPPDATA, 'ZCode'),
+      'C:\\Program Files\\ZCode', 'C:\\Program Files (x86)\\ZCode',
+    ],
+  });
   for (const d of dirs) {
     if (isFile(path.join(d, 'resources', 'glm', 'zcode.cjs'))) return d;
+  }
+  for (const d of dirs) {
+    const hit = findExecutableRecursive(d, (n) => n.toLowerCase() === 'zcode.cjs', 3);
+    if (hit) return path.dirname(path.dirname(path.dirname(hit)));
   }
   return null;
 }
@@ -301,6 +447,9 @@ function detectDoubao() {
     path.join(LOCALAPPDATA, 'doubao_cli', 'app', 'current', 'doubao.exe'),
     path.join(LOCALAPPDATA, 'doubao_cli', 'app', 'doubao.exe'),
   ];
+  for (const d of driveDirsFor(['doubao_cli', 'doubao-cli'])) {
+    candidates.push(path.join(d, 'app', 'current', 'doubao.exe'), path.join(d, 'app', 'doubao.exe'), path.join(d, 'doubao.exe'));
+  }
   for (const c of candidates) if (isFile(c)) return c;
   const w = whereExe('doubao');
   return w && /\.exe$/i.test(w) ? w : null;
@@ -308,9 +457,11 @@ function detectDoubao() {
 
 function detectWorkBuddy(variant) {
   const exeName = variant === 'ai' ? 'WorkBuddyAI.exe' : 'WorkBuddy.exe';
-  const roots = variant === 'ai'
-    ? ['D:\\WorkBuddyAI', 'E:\\WorkBuddyAI', 'C:\\Program Files\\WorkBuddyAI', 'C:\\Program Files (x86)\\WorkBuddyAI', path.join(LOCALAPPDATA, 'Programs', 'WorkBuddyAI')]
-    : ['D:\\workbuddy', 'E:\\workbuddy', 'C:\\Program Files\\WorkBuddy', 'C:\\Program Files (x86)\\WorkBuddy', path.join(LOCALAPPDATA, 'Programs', 'WorkBuddy')];
+  const roots = driveDirsFor(variant === 'ai' ? ['WorkBuddyAI'] : ['workbuddy'], {
+    extra: variant === 'ai'
+      ? [path.join(LOCALAPPDATA, 'Programs', 'WorkBuddyAI'), 'C:\\Program Files\\WorkBuddyAI', 'C:\\Program Files (x86)\\WorkBuddyAI']
+      : [path.join(LOCALAPPDATA, 'Programs', 'WorkBuddy'), 'C:\\Program Files\\WorkBuddy', 'C:\\Program Files (x86)\\WorkBuddy'],
+  });
   for (const root of roots) {
     if (isFile(path.join(root, exeName))) return { root, exe: path.join(root, exeName) };
     const nested = findExecutableRecursive(root, (n) => n.toLowerCase() === exeName.toLowerCase(), 2);
@@ -365,7 +516,9 @@ async function downloadCodeBuddy() {
 }
 
 function detectTeleAgent() {
-  const appDirs = ['D:\\teleagent', 'E:\\teleagent', 'C:\\Program Files\\TeleAgent', path.join(LOCALAPPDATA, 'Programs', 'TeleAgent')];
+  const appDirs = driveDirsFor(['teleagent', 'TeleAgent'], {
+    extra: ['C:\\Program Files\\TeleAgent', path.join(LOCALAPPDATA, 'Programs', 'TeleAgent')],
+  });
   let appDir = null;
   for (const d of appDirs) {
     if (isFile(path.join(d, 'resources', 'super-agent-code-win32-x64.tar.gz')) || isFile(path.join(d, 'TeleAgent.exe'))) { appDir = d; break; }
@@ -383,6 +536,9 @@ function detectDsh() {
     path.join(LOCALAPPDATA, 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'),
     'C:\\Program Files\\nodejs\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js',
   ];
+  for (const d of driveDirsFor(['nodejs', 'node', 'npm'])) {
+    candidates.push(path.join(d, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'));
+  }
   for (const c of candidates) if (isFile(c)) return { bin: c, home: path.join(HOME, '.dsh') };
   const w = whereExe('dsh');
   if (w) {
@@ -398,15 +554,24 @@ function detectDsh() {
 }
 
 function detectRaccoon() {
-  const dirs = [
-    'D:\\raccoon-ai', 'E:\\raccoon-ai', 'C:\\Program Files\\商汤小浣熊', 'C:\\Program Files (x86)\\商汤小浣熊',
-    path.join(LOCALAPPDATA, 'Programs', 'raccoon-ai'), path.join(LOCALAPPDATA, 'Programs', '商汤小浣熊'),
-  ];
+  const dirs = driveDirsFor(['raccoon-ai', '商汤小浣熊'], {
+    extra: [
+      'C:\\Program Files\\商汤小浣熊', 'C:\\Program Files (x86)\\商汤小浣熊',
+      path.join(LOCALAPPDATA, 'Programs', 'raccoon-ai'), path.join(LOCALAPPDATA, 'Programs', '商汤小浣熊'),
+    ],
+  });
   for (const d of dirs) {
     const exe = path.join(d, 'resources', 'box-agent-runtime', 'bin', 'box-agent-acp.exe');
     if (isFile(exe)) return {
       dir: d,
       exe,
+      boxHome: path.join(HOME, '.box-agent'),
+      officeDir: path.join(APPDATA, 'office-raccoon'),
+    };
+    const hit = findExecutableRecursive(d, (n) => n.toLowerCase() === 'box-agent-acp.exe', 3);
+    if (hit) return {
+      dir: d,
+      exe: hit,
       boxHome: path.join(HOME, '.box-agent'),
       officeDir: path.join(APPDATA, 'office-raccoon'),
     };
@@ -428,11 +593,9 @@ const AGY_PINNED = {
 };
 
 function detectAntigravityIde() {
-  const dirs = [
-    path.join(LOCALAPPDATA, 'Programs', 'antigravity'),
-    path.join(LOCALAPPDATA, 'Programs', 'Antigravity'),
-    'D:\\Antigravity', 'E:\\Antigravity',
-  ];
+  const dirs = driveDirsFor(['antigravity'], {
+    extra: [path.join(LOCALAPPDATA, 'Programs', 'antigravity'), path.join(LOCALAPPDATA, 'Programs', 'Antigravity')],
+  });
   for (const d of dirs) {
     if (findExecutableRecursive(d, (n) => /^antigravity\.exe$/i.test(n), 2)) return true;
   }
@@ -485,18 +648,20 @@ async function downloadAntigravityAgy() {
 }
 
 // ---- PhanthyWork (phanthy-codeo.exe native ACP) ----
+function phanthyDirs() {
+  return driveDirsFor(['PhanthyWork', 'phanthy-work'], {
+    extra: [
+      'C:\\Program Files\\PhanthyWork', 'C:\\Program Files (x86)\\PhanthyWork',
+      path.join(LOCALAPPDATA, 'Programs', 'PhanthyWork'), path.join(LOCALAPPDATA, 'Programs', 'phanthy-work'),
+    ],
+  });
+}
 function detectPhanthy() {
-  const candidates = [
-    process.env.PHANTHY_ACP_EXE,
-    'D:\\PhanthyWork\\phanthy-codeo.exe',
-    'E:\\PhanthyWork\\phanthy-codeo.exe',
-    'C:\\Program Files\\PhanthyWork\\phanthy-codeo.exe',
-    'C:\\Program Files (x86)\\PhanthyWork\\phanthy-codeo.exe',
-    path.join(LOCALAPPDATA, 'Programs', 'PhanthyWork', 'phanthy-codeo.exe'),
-    path.join(LOCALAPPDATA, 'Programs', 'phanthy-work', 'phanthy-codeo.exe'),
-  ].filter(Boolean);
+  const candidates = [process.env.PHANTHY_ACP_EXE].filter(Boolean);
+  const dirs = phanthyDirs();
+  for (const d of dirs) candidates.push(path.join(d, 'phanthy-codeo.exe'));
   for (const c of candidates) if (isFile(c)) return c;
-  for (const d of ['D:\\PhanthyWork', 'E:\\PhanthyWork', path.join(LOCALAPPDATA, 'Programs', 'PhanthyWork')]) {
+  for (const d of dirs) {
     const hit = findExecutableRecursive(d, (n) => n.toLowerCase() === 'phanthy-codeo.exe', 2);
     if (hit) return hit;
   }
@@ -505,17 +670,11 @@ function detectPhanthy() {
 
 // ---- PhanthyWork desktop app (UI bridge: drives the official client's input box) ----
 function detectPhanthyApp() {
-  const candidates = [
-    process.env.PHANTHY_EXE,
-    'D:\\PhanthyWork\\PhanthyWork.exe',
-    'E:\\PhanthyWork\\PhanthyWork.exe',
-    'C:\\Program Files\\PhanthyWork\\PhanthyWork.exe',
-    'C:\\Program Files (x86)\\PhanthyWork\\PhanthyWork.exe',
-    path.join(LOCALAPPDATA, 'Programs', 'PhanthyWork', 'PhanthyWork.exe'),
-    path.join(LOCALAPPDATA, 'Programs', 'phanthy-work', 'PhanthyWork.exe'),
-  ].filter(Boolean);
+  const candidates = [process.env.PHANTHY_EXE].filter(Boolean);
+  const dirs = phanthyDirs();
+  for (const d of dirs) candidates.push(path.join(d, 'PhanthyWork.exe'));
   for (const c of candidates) if (isFile(c)) return c;
-  for (const d of ['D:\\PhanthyWork', 'E:\\PhanthyWork', path.join(LOCALAPPDATA, 'Programs', 'PhanthyWork')]) {
+  for (const d of dirs) {
     const hit = findExecutableRecursive(d, (n) => n.toLowerCase() === 'phanthywork.exe', 2);
     if (hit) return hit;
   }
@@ -551,32 +710,39 @@ function detectPython(installMissing = false) {
 
 // ---- SCnet (超算互联网「计算服务」本地 Agent 命名管道桥接) ----
 function detectScnet() {
-  const exeCandidates = [
-    process.env.SCNET_APP_EXE,
-    'D:\\scnet-client\\计算服务.exe',
-    'E:\\scnet-client\\计算服务.exe',
-    'C:\\Program Files\\scnet-client\\计算服务.exe',
-    'C:\\Program Files (x86)\\scnet-client\\计算服务.exe',
-    path.join(LOCALAPPDATA, 'Programs', 'scnet-client', '计算服务.exe'),
-  ].filter(Boolean);
+  const exeCandidates = [process.env.SCNET_APP_EXE].filter(Boolean);
+  const dirs = driveDirsFor(['scnet-client', '计算服务', 'scnet'], {
+    extra: [
+      'C:\\Program Files\\scnet-client', 'C:\\Program Files (x86)\\scnet-client',
+      path.join(LOCALAPPDATA, 'Programs', 'scnet-client'),
+    ],
+  });
+  for (const d of dirs) exeCandidates.push(path.join(d, '计算服务.exe'));
   let exe = null;
   for (const c of exeCandidates) if (isFile(c)) { exe = c; break; }
+  if (!exe) {
+    for (const d of dirs) {
+      const hit = findExecutableRecursive(d, (n) => n === '计算服务.exe' || /^scnet.*\.exe$/i.test(n), 2);
+      if (hit) { exe = hit; break; }
+    }
+  }
   const modelsJson = path.join(HOME, '.sclaw', 'agent', 'models.json');
   const settingsJson = path.join(HOME, '.sclaw', 'agent', 'settings.json');
   const runtimeJson = path.join(APPDATA, 'scnet-client', 'cli', 'runtime.json');
   if (!exe && !isFile(modelsJson)) return null;
-  return { exe: exe || 'D:\\scnet-client\\计算服务.exe', modelsJson, settingsJson, runtimeJson, modelsReady: isFile(modelsJson) };
+  return { exe: exe || null, modelsJson, settingsJson, runtimeJson, modelsReady: isFile(modelsJson) };
 }
 
 // ---- Grok (xAI Grok Build CLI: `grok agent stdio` ACP) ----
 function detectGrok() {
   const candidates = [
     process.env.GROK_ACP_EXE,
-    'D:\\grok\\bin\\grok.exe',
-    'E:\\grok\\bin\\grok.exe',
     path.join(HOME, '.grok', 'bin', 'grok.exe'),
     path.join(HOME, '.local', 'bin', 'grok.exe'),
   ].filter(Boolean);
+  for (const d of driveDirsFor(['grok'])) {
+    candidates.push(path.join(d, 'bin', 'grok.exe'), path.join(d, 'grok.exe'));
+  }
   let exe = null;
   for (const c of candidates) if (isFile(c)) { exe = c; break; }
   if (!exe) {
@@ -732,10 +898,12 @@ async function main() {
   }
   if (want('scnet')) {
     const sc = detectScnet();
-    if (sc) {
+    if (sc && sc.exe) {
       detected.scnet = sc;
       if (!sc.modelsReady) addWarning('SCnet：尚未找到 ~/.sclaw/agent/models.json，请先启动并登录「计算服务」客户端一次以生成模型列表。');
       addWarning('SCnet：桥接器本身已就绪，但推理需要 SCnet 账户有可用余额/额度（免费 0 余额会返回 402 Insufficient Balance，桥接器会在对话中提示充值）。');
+    } else if (sc) {
+      addWarning('SCnet：找到 SCnet 配置（~/.sclaw）但未找到「计算服务.exe」；请安装 SCnet 客户端或用环境变量 SCNET_APP_EXE 指定可执行文件路径，已跳过该 Provider。');
     }
   }
   if (want('grok')) {
@@ -818,7 +986,7 @@ async function main() {
     GROK_EXE_WIN: detected.grok ? toWin(detected.grok.exe) : '',
     GROK_HOME: detected.grok ? toFwd(detected.grok.grokHome) : '',
     GROK_HOME_WIN: detected.grok ? toWin(detected.grok.grokHome) : '',
-    SCNET_APP_EXE: detected.scnet ? toFwd(detected.scnet.exe) : 'D:/scnet-client/计算服务.exe',
+    SCNET_APP_EXE: detected.scnet && detected.scnet.exe ? toFwd(detected.scnet.exe) : '',
   };
 
   // bridges & launchers
@@ -912,6 +1080,33 @@ async function main() {
   }
   settings.providerInstances = { ...(settings.providerInstances || {}), ...entries };
   if (settings.workflowsEnabled === undefined) settings.workflowsEnabled = true;
+  // 缺省层级：用本机实际可用的 Provider 填默认/兜底/文本生成模型（已配置但本机缺失的会被替换）
+  {
+    const have = new Set(Object.keys(entries));
+    const pick = (tier, skip = []) => resolveChain(TIER_CHAINS[tier].chain.filter((c) => !skip.includes(c.instanceId)), have);
+    const usable = (sel) => Boolean(sel && (BUILTIN_PROVIDERS.has(sel.instanceId) || have.has(sel.instanceId)));
+    if (!usable(settings.defaultModelSelection)) {
+      const p = pick('M');
+      if (p) {
+        if (settings.defaultModelSelection) addWarning(`默认模型 ${settings.defaultModelSelection.instanceId}/${settings.defaultModelSelection.model} 在本机不可用，已切换为 ${p.instanceId}/${p.model}（M 档缺省链首选）。`);
+        settings.defaultModelSelection = { instanceId: p.instanceId, model: p.model };
+      }
+    }
+    if (!usable(settings.fallbackModelSelection)) {
+      const p = pick('M', settings.defaultModelSelection ? [settings.defaultModelSelection.instanceId] : []);
+      if (p) settings.fallbackModelSelection = { instanceId: p.instanceId, model: p.model };
+    }
+    if (!usable(settings.textGenerationModelSelection)) {
+      const p = pick('L');
+      if (p) settings.textGenerationModelSelection = { instanceId: p.instanceId, model: p.model };
+    }
+    if (settings.backgroundCompactionEnabled === undefined) settings.backgroundCompactionEnabled = true;
+    if (settings.idleCompaction === undefined) settings.idleCompaction = 'onReturn';
+    for (const tier of ['S', 'M', 'L']) {
+      const p = pick(tier);
+      if (p) summary.providers['tier_' + tier] = { resolved: `${p.instanceId}/${p.model}`, risk: p.risk };
+    }
+  }
   if (!args.dryRun) {
     ensureDir(path.dirname(settingsPath));
     if (isFile(settingsPath)) fs.copyFileSync(settingsPath, settingsPath + '.bak-' + Date.now());
@@ -978,14 +1173,15 @@ async function main() {
     lines.push('四、模型分级与工作流（S 规划 / M 执行 / L 简单与压缩）');
     lines.push('------------------------------------------------------------');
     lines.push('  - 定义文件：' + path.join(T3_HOME, 'workflows', 'tiered-delivery.ts') + '、quick-task.ts（T3 启动/热加载时注册）');
-    lines.push('  - 助手脚本：node ' + path.join(T3_DIR, 'tools', 't3-model-tier.mjs') + ' show|use|compact|workflow');
-    lines.push('  - 建议 settings.json 全局键（缺省时可手动补）：');
-    lines.push('      "defaultModelSelection": { "instanceId": "doubao", "model": "person-deepseek-v4-1-flash-261017" }');
-    lines.push('      "fallbackModelSelection": { "instanceId": "teleagent", "model": "chat-pro" }');
-    lines.push('      "textGenerationModelSelection": { "instanceId": "doubao", "model": "seed-lite-7b" }');
+    lines.push('  - 助手脚本：node ' + path.join(T3_DIR, 'tools', 't3-model-tier.mjs') + ' show|plan|resolve|use|compact|workflow');
+    lines.push('  - 默认/兜底/文本生成模型由「缺省层级链」按本机实际可用的 Provider 自动填入 settings.json（见第八节）；已配置但本机缺失的会自动换下一个。');
+    lines.push('  - 建议 settings.json 全局键（缺省时自动补）：');
+    lines.push('      "defaultModelSelection": { "instanceId": "<M 档链首选>", "model": "<对应 model>" }');
+    lines.push('      "fallbackModelSelection": { "instanceId": "<M 档链次选>", "model": "<对应 model>" }');
+    lines.push('      "textGenerationModelSelection": { "instanceId": "<L 档链首选>", "model": "<对应 model>" }');
     lines.push('      "backgroundCompactionEnabled": true, "idleCompaction": "onReturn", "workflowsEnabled": true');
-    lines.push('  - 模型 slug 因账号/版本而异，先跑 show 核对；工作流里的 TIERS 可按实际可用模型修改。');
-    lines.push('  - 触发：t3 workflow start tiered-delivery --key <唯一key> --input "{\\"project\\":\\"<主控机项目路径>\\",\\"task\\":\\"...\\"}"');
+    lines.push('  - 模型 slug 因账号/版本而异，先跑 show / plan 核对；工作流里的 TIERS 可按实际可用模型修改。');
+    lines.push('  - 触发：t3 workflow start tiered-delivery --key <唯一key> --input "{\\"project\\":\\"<主控机项目路径>\\",\\"task\\":\\"...\\"}"（或用 t3-model-tier.mjs workflow 自动带入解析后的档位模型）');
     lines.push('  - 压缩上下文：先把线程切到 L 档（t3-model-tier.mjs compact <threadId>），压缩后再切回。');
     lines.push('');
     lines.push('五、技能（Skill）机制');
@@ -1008,6 +1204,29 @@ async function main() {
     lines.push('  - 严格受限客户端（PhanthyWork 桌面 UI 桥，以及平台侧风控严格的 C 端账号）：只做纯前端任务委派——仅经界面输入框 + 工作区识别派任务、读回复；不改配置/数据库/内部接口，不并发、不多开、不批量、不高频，单账号固定，人工在场，出现风控/验证码提示立即停止。');
     lines.push('  - 第三方中转（如 claudeAgent 自定义 ANTHROPIC_BASE_URL）：不当作官方通道，注意 key 失效与数据合规。');
     lines.push('  - 铁律：一平台一账号；不批量注册；不逆向签名；不把同一账号分给多机并发；额度优先官方 API Key/订阅。');
+    lines.push('');
+    lines.push('八、缺省 Agent 的应对层级（降级链：缺谁就自动换下一个）');
+    lines.push('------------------------------------------------------------');
+    lines.push('  风险标记：A=官方直连（可常规委派）  B=受限客户端（只做纯前端任务委派）  C=第三方中转  R=桌面UI桥（受限+人工在场）');
+    for (const tier of ['S', 'M', 'L']) {
+      const t = TIER_CHAINS[tier];
+      const have = new Set(Object.keys(entries));
+      lines.push(`  ${t.label}`);
+      t.chain.forEach((c, i) => {
+        const ok = (BUILTIN_PROVIDERS.has(c.instanceId) || have.has(c.instanceId)) ? '[本机可用]' : '[本机缺失]';
+        lines.push(`    ${i + 1}. ${c.instanceId}/${c.model}  (${c.risk}${c.restricted ? '，仅手动允许时使用' : ''})  ${ok}`);
+      });
+      const p = resolveChain(t.chain, have);
+      lines.push(`    => 本机解析结果: ${p ? p.instanceId + '/' + p.model : '无（请至少接入一个 Provider）'}`);
+    }
+    lines.push('');
+    lines.push('  使用：node ' + path.join(T3_DIR, 'tools', 't3-model-tier.mjs') + ' plan 查看本机三档解析结果；resolve <S|M|L> 输出单个档位。');
+    lines.push('  规则：');
+    lines.push('    1) 档位解析只选「已接入且启用 + 缓存状态 ready + 模型列表含该 slug」的 Provider；T3 未启动无缓存时按已接入判定。');
+    lines.push('    2) 受限客户端（B/R）排在官方通道之后：本机有 A 类官方通道时，S/M 档不会自动落到 B 类；B/R 仅作兜底且只做纯前端任务委派。');
+    lines.push('    3) 缺 PhanthyWork：不做纯前端 UI 委派（该能力跳过），其余流程不受影响；缺 grok / scnet / raccoon / antigravity / deveco 只少一个通道，团队照常。');
+    lines.push('    4) 只剩一个 Agent：S/M/L 三档全部落到它，用它的可用模型挑最强/最省；若只剩受限客户端，则只接纯前端任务，编码/测试类任务改人工或补接官方通道。');
+    lines.push('    5) 某 Provider 临时不可用（key 过期 / 未登录 / 402 余额不足）：解析器会跳过它；已开的线程可在 T3 里用 t3-model-tier.mjs use 切到解析后的可用模型继续。');
     lines.push('');
     fs.writeFileSync(path.join(T3_DIR, '多Agent使用说明.txt'), '\uFEFF' + lines.join('\r\n') + '\r\n', 'utf8');
     summary.written.push(path.join(T3_DIR, '多Agent使用说明.txt'));
@@ -1045,6 +1264,10 @@ async function main() {
     const d = detected[id];
     const state = d ? 'detected' : (want(id) ? 'not found (skipped)' : 'excluded');
     log(`  ${id.padEnd(12)} ${state}`);
+  }
+  for (const tier of ['S', 'M', 'L']) {
+    const r = summary.providers['tier_' + tier];
+    log(`  tier ${tier.padEnd(7)} ${r ? `${r.resolved} (risk ${r.risk})` : '未解析（无可用 Provider）'}`);
   }
   log(`  files written: ${summary.written.length}`);
   if (summary.warnings.length) {
