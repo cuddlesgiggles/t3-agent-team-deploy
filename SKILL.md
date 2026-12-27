@@ -99,6 +99,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 
 3. 主控机是远端时：先确认 `status: "reachable"`。不可达就先让用户在远端启动 T3（打开桌面端，或 `t3 serve --base-dir <远端 T3 home> --tailscale-serve --tailscale-serve-port 10443`），确认 `reachable` 再继续；**不可达不硬派**。
 4. 未拿到用户的主控机答复前，不创建项目、线程、工作流或分支。
+5. **默认主控机约定**：如果用户已明确约定默认主控机（例如「本机 cuddles 为主控机，手机端也直接向 cuddles 下单」），后续同一环境下的任务可沿用该约定，不必逐条重复询问；更换主控机、跨机任务或用户改口时再确认。手机/平板等移动端只是连到主控机 T3 的远程客户端，下单指令直接进主控机，执行始终在主控机上进行。
 
 ## 任务搭建（确认主控机后执行）
 
