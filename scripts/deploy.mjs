@@ -503,6 +503,52 @@ function detectPhanthy() {
   return null;
 }
 
+// ---- PhanthyWork desktop app (UI bridge: drives the official client's input box) ----
+function detectPhanthyApp() {
+  const candidates = [
+    process.env.PHANTHY_EXE,
+    'D:\\PhanthyWork\\PhanthyWork.exe',
+    'E:\\PhanthyWork\\PhanthyWork.exe',
+    'C:\\Program Files\\PhanthyWork\\PhanthyWork.exe',
+    'C:\\Program Files (x86)\\PhanthyWork\\PhanthyWork.exe',
+    path.join(LOCALAPPDATA, 'Programs', 'PhanthyWork', 'PhanthyWork.exe'),
+    path.join(LOCALAPPDATA, 'Programs', 'phanthy-work', 'PhanthyWork.exe'),
+  ].filter(Boolean);
+  for (const c of candidates) if (isFile(c)) return c;
+  for (const d of ['D:\\PhanthyWork', 'E:\\PhanthyWork', path.join(LOCALAPPDATA, 'Programs', 'PhanthyWork')]) {
+    const hit = findExecutableRecursive(d, (n) => n.toLowerCase() === 'phanthywork.exe', 2);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// ---- Python + uiautomation (required by the PhanthyWork UI bridge) ----
+function detectPython(installMissing = false) {
+  const cands = [process.env.T3_PYTHON, whereExe('python')].filter(Boolean);
+  for (const base of [path.join(LOCALAPPDATA, 'Programs', 'Python'), path.join(HOME, '.workbuddy-ai', 'binaries', 'python', 'versions')]) {
+    if (!exists(base)) continue;
+    try {
+      for (const d of fs.readdirSync(base).sort().reverse()) {
+        const p = path.join(base, d, 'python.exe');
+        if (isFile(p)) cands.push(p);
+      }
+    } catch {}
+  }
+  for (const py of cands) {
+    if (!isFile(py)) continue;
+    const probe = runCapture(py, ['-c', 'import sys; print(sys.version_info[0])']);
+    if (!probe.ok || !/^3\b/.test(probe.stdout.trim())) continue;
+    let hasUia = runCapture(py, ['-c', 'import uiautomation, comtypes']).ok;
+    if (!hasUia && installMissing && !args.dryRun) {
+      log('[Phanthy] Installing Python package uiautomation (for the desktop UI bridge) ...');
+      runCapture(py, ['-m', 'pip', 'install', '--user', 'uiautomation']);
+      hasUia = runCapture(py, ['-c', 'import uiautomation, comtypes']).ok;
+    }
+    return { exe: py, hasUia };
+  }
+  return null;
+}
+
 // ---- SCnet (超算互联网「计算服务」本地 Agent 命名管道桥接) ----
 function detectScnet() {
   const exeCandidates = [
@@ -675,7 +721,14 @@ async function main() {
   }
   if (want('phanthy')) {
     const exe = detectPhanthy();
-    if (exe) detected.phanthy = { exe };
+    const appExe = detectPhanthyApp();
+    const py = (appExe || exe) ? detectPython(args.installMissing) : null;
+    if (exe || appExe) {
+      detected.phanthy = { exe, appExe, python: py && py.hasUia ? py.exe : null };
+      if (appExe && py && !py.hasUia) addWarning('PhanthyWork：已找到桌面端但 Python 缺少 uiautomation（加 --install-missing 自动安装，或执行 pip install uiautomation）。将回退到 phanthy-codeo.exe CLI 方案（免费号会返回 402）。');
+      if (!py) addWarning('PhanthyWork：未找到 Python 3，无法使用桌面 UI 桥（phanthy-ui-acp.py）；将回退到 CLI 方案。');
+      if (appExe && py && py.hasUia) addWarning('PhanthyWork：默认走桌面 UI 桥（phanthy-ui-acp.py，输入框 + 工作区识别，仅纯前端任务委派）。属于受限客户端：单账号、低频、人工在场，不并发不多开。');
+    }
   }
   if (want('scnet')) {
     const sc = detectScnet();
@@ -754,8 +807,13 @@ async function main() {
     APPDATA_FWD: toFwd(APPDATA),
     ANTIGRAVITY_AGY_EXE: detected.antigravity ? toFwd(detected.antigravity.agyExe) : '',
     ANTIGRAVITY_AGY_EXE_WIN: detected.antigravity ? toWin(detected.antigravity.agyExe) : '',
-    PHANTHY_EXE: detected.phanthy ? toFwd(detected.phanthy.exe) : '',
-    PHANTHY_EXE_WIN: detected.phanthy ? toWin(detected.phanthy.exe) : '',
+    PHANTHY_EXE: detected.phanthy && detected.phanthy.exe ? toFwd(detected.phanthy.exe) : '',
+    PHANTHY_EXE_WIN: detected.phanthy && detected.phanthy.exe ? toWin(detected.phanthy.exe) : '',
+    PHANTHY_APP_EXE: detected.phanthy && detected.phanthy.appExe ? toFwd(detected.phanthy.appExe) : '',
+    PHANTHY_APP_EXE_WIN: detected.phanthy && detected.phanthy.appExe ? toWin(detected.phanthy.appExe) : '',
+    PYTHON_EXE: detected.phanthy && detected.phanthy.python ? toFwd(detected.phanthy.python) : '',
+    T3_CLI_EXE_FWD: cliExe ? toFwd(cliExe) : toFwd(path.join(T3_DIR, 'bin', 't3.cmd')),
+    T3_HOME_FWD: toFwd(T3_HOME),
     GROK_EXE: detected.grok ? toFwd(detected.grok.exe) : '',
     GROK_EXE_WIN: detected.grok ? toWin(detected.grok.exe) : '',
     GROK_HOME: detected.grok ? toFwd(detected.grok.grokHome) : '',
@@ -773,10 +831,19 @@ async function main() {
   if (detected.dsh) writeRendered('dsh-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'dsh-acp-launcher.mjs'), vars);
   if (detected.raccoon) writeRendered('raccoon-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'raccoon-acp-launcher.mjs'), vars);
   if (detected.antigravity) writeRendered('antigravity-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'antigravity-acp-launcher.mjs'), vars);
-  if (detected.phanthy) writeRendered('phanthy-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'phanthy-acp-launcher.mjs'), vars);
+  if (detected.phanthy && detected.phanthy.exe) writeRendered('phanthy-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'phanthy-acp-launcher.mjs'), vars);
+  if (detected.phanthy && detected.phanthy.python && detected.phanthy.appExe) writeRendered('phanthy-ui-acp.py', path.join(T3_DIR, 'bridges', 'phanthy-ui-acp.py'), vars);
   if (detected.scnet) writeRendered('scnet-acp.mjs', path.join(T3_DIR, 'bridges', 'scnet-acp.mjs'), vars);
   if (detected.grok) writeRendered('grok-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs'), vars);
   if (appExe || args.dryRun) writeRendered('launch-t3-clean.mjs', path.join(T3_DIR, 'tools', 'launch-t3-clean.mjs'), vars);
+
+  // durable workflows (tiered-delivery / quick-task) + model tier helper
+  ensureDir(path.join(T3_HOME, 'workflows'));
+  for (const wf of ['tiered-delivery.ts', 'quick-task.ts']) {
+    const dst = path.join(T3_HOME, 'workflows', wf);
+    if (!isFile(dst)) writeRendered(wf, dst, vars);
+  }
+  writeRendered('t3-model-tier.mjs', path.join(T3_DIR, 'tools', 't3-model-tier.mjs'), vars);
 
   // product snapshots for WorkBuddy editions
   if (detected.workbuddy || detected.workbuddyai) {
@@ -829,7 +896,12 @@ async function main() {
   if (detected.raccoon) entries.raccoon = mkEntry('raccoon', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'raccoon-acp-launcher.mjs')]));
   if (detected.deveco) entries.deveco = mkEntry('deveco', mkConfig(detected.deveco.exe, ['acp'], 'opencode-login'), false);
   if (detected.antigravity) entries.antigravity = mkEntry('antigravity', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'antigravity-acp-launcher.mjs')]));
-  if (detected.phanthy) entries.phanthy = mkEntry('phanthy', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'phanthy-acp-launcher.mjs')]));
+  if (detected.phanthy) {
+    const useUi = Boolean(detected.phanthy.python && detected.phanthy.appExe);
+    if (useUi) entries.phanthy = mkEntry('phanthy', mkConfig(detected.phanthy.python, [path.join(T3_DIR, 'bridges', 'phanthy-ui-acp.py')]));
+    else if (detected.phanthy.exe) entries.phanthy = mkEntry('phanthy', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'phanthy-acp-launcher.mjs')]));
+    else addWarning('PhanthyWork：仅找到桌面端但缺 Python/uiautomation，无法生成可用的 phanthy provider，已跳过。');
+  }
   if (detected.scnet) entries.scnet = mkEntry('scnet', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'scnet-acp.mjs')]));
   if (detected.grok) entries.grok = mkEntry('grok', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs')]));
 
@@ -839,6 +911,7 @@ async function main() {
     try { settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch (e) { addWarning('现有 settings.json 解析失败，将备份后重写: ' + e.message); }
   }
   settings.providerInstances = { ...(settings.providerInstances || {}), ...entries };
+  if (settings.workflowsEnabled === undefined) settings.workflowsEnabled = true;
   if (!args.dryRun) {
     ensureDir(path.dirname(settingsPath));
     if (isFile(settingsPath)) fs.copyFileSync(settingsPath, settingsPath + '.bak-' + Date.now());
@@ -886,7 +959,12 @@ async function main() {
     if (detected.raccoon) lines.push('- 商汤小浣熊 (Raccoon)：复用桌面版登录态；若提示 403 账号无权访问，请在桌面版重新登录/换号后重启 T3。');
     if (detected.deveco) lines.push('- DevEco Code：需双击 Login-DevEco.cmd 登录华为 ID，并把 settings.json 中 deveco.enabled 改为 true。');
     if (detected.antigravity) lines.push('- Antigravity (Google)：需先能访问 Google OAuth（外网代理有效），双击 Login-Antigravity.cmd 完成 agy 登录（或在 T3 里点 Continue with Google）。未登录时状态为 warning/unauthenticated。');
-    if (detected.phanthy) lines.push('- PhanthyWork (Phanthy)：走官方 phanthy-codeo.exe acp，模型下拉 21 个模型。注意：Phanthy 免费账号不支持 CLI（发消息会返回 402 missing_or_expired_plan），需升级 Phanthy 付费套餐后可用。');
+    if (detected.phanthy) {
+      const ui = detected.phanthy.python && detected.phanthy.appExe;
+      lines.push(ui
+        ? '- PhanthyWork (Phanthy)：走桌面 UI 桥 bridges/phanthy-ui-acp.py（Python + uiautomation，输入框 + 工作区识别，仅纯前端任务委派：只给任务、读回复，不改配置、不并发）。需保持 PhanthyWork 桌面端已登录；属于受限客户端，单账号、低频、人工在场。'
+        : '- PhanthyWork (Phanthy)：走官方 phanthy-codeo.exe acp，模型下拉 21 个模型。注意：Phanthy 免费账号不支持 CLI（发消息会返回 402 missing_or_expired_plan），需升级 Phanthy 付费套餐后可用。');
+    }
     if (detected.scnet) lines.push('- SCnet (超算互联网)：通过本地命名管道桥接「计算服务」客户端（客户端未运行时会自动拉起），下拉 31 个模型（SCNet-Max / GLM-5.4 / Kimi-K3.1-Pro 等）。推理需 SCnet 账户余额充足；0 余额会返回 402 Insufficient Balance，请在 SCnet 客户端充值或领额度。桥接会自动清理对应会话，不堆积测试记录。');
     if (detected.grok) lines.push('- Grok (xAI Build)：走官方 `grok agent stdio`，默认 grok-4.6（可选 grok-4.5），T3 显示为 ready。注意：推理需能访问 auth.x.ai（外网代理有效）且 OAuth 未过期；若长时间无响应或鉴权失败，先保证代理可用再运行 Login-Grok.cmd 登录，或在包装器中设置 GROK_PROXY_URL 环境变量。');
     lines.push('');
@@ -896,6 +974,40 @@ async function main() {
     lines.push(`  ${cliExe ? toWin(cliExe) : 't3'} project add "D:\\你的项目"`);
     lines.push(`  ${cliExe ? toWin(cliExe) : 't3'} thread start "D:\\你的项目" "任务说明" --provider zcode --worktree main --branch task-zcode --wait`);
     lines.push(`  ${cliExe ? toWin(cliExe) : 't3'} thread list / t3 thread show <id> / t3 thread send <id> "追加指令" --wait`);
+    lines.push('');
+    lines.push('四、模型分级与工作流（S 规划 / M 执行 / L 简单与压缩）');
+    lines.push('------------------------------------------------------------');
+    lines.push('  - 定义文件：' + path.join(T3_HOME, 'workflows', 'tiered-delivery.ts') + '、quick-task.ts（T3 启动/热加载时注册）');
+    lines.push('  - 助手脚本：node ' + path.join(T3_DIR, 'tools', 't3-model-tier.mjs') + ' show|use|compact|workflow');
+    lines.push('  - 建议 settings.json 全局键（缺省时可手动补）：');
+    lines.push('      "defaultModelSelection": { "instanceId": "doubao", "model": "person-deepseek-v4-1-flash-261017" }');
+    lines.push('      "fallbackModelSelection": { "instanceId": "teleagent", "model": "chat-pro" }');
+    lines.push('      "textGenerationModelSelection": { "instanceId": "doubao", "model": "seed-lite-7b" }');
+    lines.push('      "backgroundCompactionEnabled": true, "idleCompaction": "onReturn", "workflowsEnabled": true');
+    lines.push('  - 模型 slug 因账号/版本而异，先跑 show 核对；工作流里的 TIERS 可按实际可用模型修改。');
+    lines.push('  - 触发：t3 workflow start tiered-delivery --key <唯一key> --input "{\\"project\\":\\"<主控机项目路径>\\",\\"task\\":\\"...\\"}"');
+    lines.push('  - 压缩上下文：先把线程切到 L 档（t3-model-tier.mjs compact <threadId>），压缩后再切回。');
+    lines.push('');
+    lines.push('五、技能（Skill）机制');
+    lines.push('------------------------------------------------------------');
+    lines.push('  - T3 自身扫描：<HOME>/.cursor/skills、<HOME>/.agents/skills、<HOME>/.codex/skills、<HOME>/.claude/skills（用户级）+ 项目内同名 4 个目录 + <HOME>/.cursor/skills-cursor（系统级）；子目录需含 SKILL.md。');
+    lines.push('  - 输入框：$ 插入「$技能名 」（Provider 原生识别）；: 读取 SKILL.md 全文插入草稿（任何 Provider 通用）；/skill:name 走 Provider 原生投递。');
+    lines.push('  - 项目级落点 .qoder/.zcode/.workbuddy/.dsh 不在 T3 扫描列表内，只对各自 CLI 生效；要让 T3 全 Provider 可见，需挂到项目 .claude/skills 或 .agents/skills。');
+    lines.push('  - 各 Provider 技能池各自独立（claudeAgent≈~/.claude/skills、doubao≈~/.agents/skills、zcode≈~/.zcode/skills、dsh≈~/.dsh/skills、raccoon≈~/.box-agent/skills、phanthy≈~/.phanthy-code/skills）。');
+    lines.push('');
+    lines.push('六、多机协作：主控机选择与任务搭建');
+    lines.push('------------------------------------------------------------');
+    lines.push('  1) 委派前必须问用户：每个任务由哪台电脑作为主控机？（本机 / 已 link 的远端环境，见 t3 environment list）');
+    lines.push('  2) 主控机是远端时先确认 status=reachable；不可达先让用户启动远端 T3（桌面端或 t3 serve --tailscale-serve --tailscale-serve-port 10443）。');
+    lines.push('  3) 任务搭建：建项目/线程/工作流 → 指定环境（远端在 T3 界面切换环境；project 填远端路径）→ 分支 → 验证 → 清场。');
+    lines.push('  4) 远端成果走 Git 分支 push，本机（或指定合并点）review 合并，不跨机直改别人目录。');
+    lines.push('');
+    lines.push('七、风控与委派边界（严格受限客户端只做纯前端任务委派）');
+    lines.push('------------------------------------------------------------');
+    lines.push('  - 官方直连通道（单账号、官方 CLI/API）：可常规委派（规划/编码/测试/长任务）。');
+    lines.push('  - 严格受限客户端（PhanthyWork 桌面 UI 桥，以及平台侧风控严格的 C 端账号）：只做纯前端任务委派——仅经界面输入框 + 工作区识别派任务、读回复；不改配置/数据库/内部接口，不并发、不多开、不批量、不高频，单账号固定，人工在场，出现风控/验证码提示立即停止。');
+    lines.push('  - 第三方中转（如 claudeAgent 自定义 ANTHROPIC_BASE_URL）：不当作官方通道，注意 key 失效与数据合规。');
+    lines.push('  - 铁律：一平台一账号；不批量注册；不逆向签名；不把同一账号分给多机并发；额度优先官方 API Key/订阅。');
     lines.push('');
     fs.writeFileSync(path.join(T3_DIR, '多Agent使用说明.txt'), '\uFEFF' + lines.join('\r\n') + '\r\n', 'utf8');
     summary.written.push(path.join(T3_DIR, '多Agent使用说明.txt'));

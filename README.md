@@ -17,7 +17,7 @@
 | `raccoon` | 商汤小浣熊 (Raccoon) | 包装官方 `box-agent-acp.exe` | 复用 `.box-agent` 登录态 |
 | `deveco` | DevEco Code (鸿蒙) | 原生 `deveco.exe acp` | `Login-DevEco.cmd` 登录华为 ID（默认停用） |
 | `antigravity` | Antigravity (Google) | 官方 `agy.exe acp --process-per-session`（自动下载+SHA256校验） | `Login-Antigravity.cmd`（需外网代理能通 Google OAuth） |
-| `phanthy` | PhanthyWork (Phanthy) | 原生 `phanthy-codeo.exe acp` | 复用桌面账号；**免费档不支持 CLI（402），需付费套餐** |
+| `phanthy` | PhanthyWork (Phanthy) | **桌面 UI 桥** `phanthy-ui-acp.py`（Python + uiautomation：选工作区 → 输入框 → 运行 → 读回复）；无 Python 时回退 `phanthy-codeo.exe acp` | 复用桌面账号并保持桌面端运行；**免费档 CLI 会 402**；属于受限客户端，只做纯前端任务委派 |
 | `scnet` | SCnet (超算互联网) | 自写 ACP ↔ 客户端本地命名管道桥（31 模型下拉） | 复用「计算服务」客户端登录态；**推理需账户余额**（0 余额会提示 402 充值） |
 | `grok` | Grok (xAI Build) | 原生 `grok agent stdio`（acpRegistry local） | `Login-Grok.cmd`；**推理需代理能通 auth.x.ai 且 OAuth 未过期** |
 
@@ -55,6 +55,14 @@ node "<解压目录>\scripts\deploy.mjs" --t3-dir "E:\T3Code" --install-missing 
 | `--no-set-env` | 不设置用户环境变量 `T3CODE_HOME` |
 | `--json` | 输出机器可读摘要 |
 
+## 除接入外的三件配套能力
+
+1. **模型分级 durable workflows**：部署时写入 `home/workflows/tiered-delivery.ts`（S 规划 → M 执行 → S 复核 → L 汇总）与 `quick-task.ts`（L 档单步），并生成 `tools/t3-model-tier.mjs`（`show / use / compact / workflow`）。建议在 `settings.json` 配 `defaultModelSelection`（M 档）、`fallbackModelSelection`、`textGenerationModelSelection`（L 档）、`backgroundCompactionEnabled`、`idleCompaction: "onReturn"`、`workflowsEnabled: true`。
+2. **多机协作（t3 environment link）**：`t3 environment list --json` 查看已绑定远端环境；**每次任务搭建前必须先问用户「这个任务由哪台电脑作为主控机」**（本机 / 远端环境），远端不可达先启动远端 T3，再按主控机建线程/工作流；远端成果走 Git 分支 push 回本机合并。
+3. **风控与纯前端任务委派边界**：官方直连通道（zcode/teleagent/dsh/antigravity/scnet/deveco）可常规委派；严格受限客户端（PhanthyWork 桌面 UI 桥，以及 doubao/workbuddy/workbuddyai/raccoon/grok 等 C 端账号）只做纯前端任务委派——仅经界面输入框 + 工作区识别派任务、读回复；不并发、不多开、不批量、不高频、单账号、人工在场。
+
+详见 `SKILL.md` 与 `references/collaboration.md`。
+
 ## 部署后
 
 1. 需要登录的 Agent：双击 `T3_DIR` 下对应 `Login-*.cmd` 完成登录（不要在沙箱 AI 终端里直接拉起）。
@@ -72,12 +80,12 @@ t3 thread start "D:\your-repo" "任务说明" --provider raccoon --model sn-sens
 
 ## 目录说明
 
-- `SKILL.md`：Agent 技能入口（触发条件、部署流程、纪律、Provider 矩阵）。
+- `SKILL.md`：Agent 技能入口（触发条件、部署流程、主控机询问、任务搭建、风控边界、Provider 矩阵）。
 - `scripts/deploy.mjs`：一键检测 + 安装 + 渲染 + 写入 `settings.json` + 校验 + 冒烟测试。
 - `scripts/extract-teleagent-key.py`：Windows DPAPI 提取 TeleAgent OSCrypt 密钥。
-- `scripts/templates/`：桥接器/启动器/登录脚本模板（`{{T3_DIR}}` 等占位符由 deploy 渲染）。
+- `scripts/templates/`：桥接器/启动器/登录脚本/工作流/模型分级助手模板（`{{T3_DIR}}` 等占位符由 deploy 渲染），含 `phanthy-ui-acp.py`、`tiered-delivery.ts`、`quick-task.ts`、`t3-model-tier.mjs`。
 - `assets/`：WorkBuddy 双版本产品端点快照。
-- `references/`：架构说明、各 Provider 协议逆向笔记、故障排查表。
+- `references/`：`architecture.md`（架构）、`collaboration.md`（多机协作/主控机/任务搭建/技能机制/纯前端委派）、`provider-protocols.md`（各 Provider 协议细节）、`troubleshooting.md`（故障排查表）。
 
 ## 说明与注意
 

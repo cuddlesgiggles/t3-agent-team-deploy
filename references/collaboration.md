@@ -1,0 +1,134 @@
+# 多机协作 · 主控机选择 · 任务搭建 · 技能机制 · 风控边界
+
+本文件补充 `SKILL.md` 未展开的操作细节，全部基于 2026-12 本机实测（T3 Code 0.1.17，Windows）。
+
+## 1. 多机协作（t3 environment link）
+
+### 1.1 架构
+
+- 每台机器各跑一个 T3 服务（桌面端或 `t3 serve`，默认 `127.0.0.1:3773`），各自有独立 `T3CODE_HOME`、项目、Provider 登录态。
+- 跨机用 Tailscale + `t3 environment link`：被控机通过 `tailscale serve --bg 10443 http://127.0.0.1:3773` 暴露到 tailnet，主控机 `t3 environment link` 建立绑定（有效期默认 30 天）。
+- 绑定后，本机 T3 界面可以把**环境**切到远端：在远端环境新建线程/发消息/审批，agent 在远端机器上跑（用它自己的项目路径、Provider 和账号）。
+- 本机侧的远端项目路径与远端机器上的路径无关；工作流里 `project` 必须填**主控机上的真实路径**。
+
+### 1.2 常用命令
+
+```bash
+export T3CODE_HOME="E:\T3Code\home"
+T3="E:\T3Code\bin\t3.cmd"
+
+"$T3" environment list --base-dir E:/T3Code/home --json     # 看已 link 的环境与 status
+"$T3" environment link <url-or-token> --base-dir E:/T3Code/home
+"$T3" environment unlink <environmentId> --base-dir E:/T3Code/home
+```
+
+`environment list` 字段：`environmentId`、`label`、`urls`、`access`、`linkedAt`、`expiresAt`、`lastReachedAt`、`status`（`reachable` / `unreachable`）。
+
+### 1.3 远端不可达排查（`status: unreachable`）
+
+1. `tailscale status`：确认该机器在线（`active`）。
+2. 本机 `curl -m 6 -o /dev/null -w "%{http_code}" http://<远端 tailnet 域名>:10443/`：
+   - `502` = 远端 `tailscale serve` 规则还在，但它本机 `127.0.0.1:3773` 没在监听 → **远端 T3 服务没启动**。
+   - 超时 = Tailscale 不通或 serve 规则丢失。
+3. 让用户在远端：打开 T3 Code 桌面端，或运行
+   `t3 serve --base-dir <远端 T3 home> --tailscale-serve --tailscale-serve-port 10443`
+   并保持登录、不休眠；确认远端 `tailscale serve status` 显示 `10443 → 127.0.0.1:3773`。
+4. 回到本机重新 `t3 environment list`，`status` 变 `reachable` 才可派活。
+
+### 1.4 远端参与工作的三种方式
+
+- **被本机派活（主）**：本机 T3 新建线程/工作流时把环境切到远端（或工作流步骤指定远端环境）。
+- **远端独立干活**：直接登录远端 T3 在它自己的项目里开线程；本机也能看到。
+- **Git 回流**：远端在分支上开发 → `git push` → 本机（或指定合并点）review + 合并。**不跨机直改别人目录**。
+
+## 2. 主控机选择（每次任务必问）
+
+在搭建任何任务前，先向用户确认：**这个任务由哪台电脑作为主控机？**
+
+- 候选：本机 + `environment list` 里所有 `status=reachable` 的远端环境。
+- 批量任务逐条确认，输出表：
+
+| 任务 | 主控机 | 项目路径 | 环境 ID | Provider / 模型档 | 分支 | 合并点 |
+|---|---|---|---|---|---|---|
+| T1 | 本机 | `G:\...\duodao` | （本机留空） | `doubao` M 档 | `task-t1` | 本机 |
+| T2 | `ZhuanZ` | 远端 `duodao` 路径 | `e4e6...` | 远端 `zcode` | `task-t2` | 本机 |
+
+- 规则：未确认主控机 → 不建项目/线程/工作流/分支；主控机不可达 → 不硬派，先恢复连通；受限客户端任务只派纯前端任务（见第 5 节）。
+
+## 3. 任务搭建（确认主控机后）
+
+```bash
+export T3CODE_HOME="E:\T3Code\home"
+T3="E:\T3Code\bin\t3.cmd"
+
+# 0) 主控机项目（远端需在远端机器上登记；本机示例）
+"$T3" project add "G:\bigAgentTeamWork\GameTeam\duodao" --title duodao
+
+# 1) 单线程（可带 worktree/分支隔离）
+"$T3" thread start "G:\bigAgentTeamWork\GameTeam\duodao" "<任务说明>" \
+  --provider doubao --model person-deepseek-v4-1-flash-261017 \
+  --worktree main --branch task-xxx --wait --json
+
+# 2) 分级工作流（S 规划 → M 执行 → S 复核 → L 汇总）
+"$T3" workflow start tiered-delivery --base-dir E:/T3Code/home --key tiered-<时间戳> \
+  --input '{"project":"G:\\bigAgentTeamWork\\GameTeam\\duodao","task":"<需求>"}' --json
+
+# 3) 轻量工作流（L 档单步）
+"$T3" workflow start quick-task --base-dir E:/T3Code/home --key quick-<时间戳> \
+  --input '{"project":"G:\\bigAgentTeamWork\\GameTeam\\duodao","task":"<问题>"}' --json
+
+# 4) 查看与清理
+"$T3" thread show <threadId> --base-dir E:/T3Code/home --json
+"$T3" workflow list --base-dir E:/T3Code/home --json
+"$T3" workflow show <runId> --base-dir E:/T3Code/home --json
+"$T3" project remove <projectId> --force     # 测试项目清场
+```
+
+- 远端主控：在 T3 界面切环境后建线程/运行工作流（`project` 填远端路径）；CLI 的 `thread start` 目前没有 `--environment` 参数。
+- 工作流定义文件位于 `<T3_HOME>/workflows/*.ts`，服务热加载；注册成功可在 `userdata/logs/server.trace.ndjson` 搜 `Workflows registered` 核对。
+- 当前 `tiered-delivery.ts` / `quick-task.ts` 的步骤默认在本机执行，未带 `environment` 字段；要跨机跑，优先用界面切环境或后续给工作流加环境参数并实测。
+
+## 4. 模型分级与压缩
+
+| 档 | 用途 | 默认 | 备选 |
+|---|---|---|---|
+| S | 规划、复杂问题、复核 | `claudeAgent/claude-opus-5-6` | `workbuddyai/gpt-6.3-astra`、`doubao/person-glm-5-4` |
+| M | 执行、日常编码 | `doubao/person-deepseek-v4-1-flash-261017` | `teleagent/chat-pro`、`workbuddyai/deepseek-v4.1-flash` |
+| L | 简单问题、标题等文本生成、压缩上下文 | `doubao/seed-lite-7b` | `teleagent/chat-nano`、`workbuddyai/hy4flash-free`、`phanthy/Phai-A1` |
+
+- `settings.json` 键：`defaultModelSelection`、`fallbackModelSelection`、`textGenerationModelSelection`、`backgroundCompactionEnabled`、`idleCompaction`、`workflowsEnabled`。
+- 助手：`node <T3_DIR>/tools/t3-model-tier.mjs show | use <S|M|L> <threadId> | compact <threadId> [--restore S|M|L] | workflow <name> <project> <task>`。
+- 压缩上下文使用线程当前模型：`compact` 先把线程切到 L 档，压缩后再 `use` 切回。
+- 模型 slug 随账号/版本变化，先 `show` 核对；工作流内 `TIERS` 可改。
+
+## 5. 风控与纯前端任务委派边界
+
+### 5.1 分级
+
+| 等级 | Provider | 允许的委派 |
+|---|---|---|
+| A 官方直连（官方 CLI/接口、单账号） | zcode、teleagent、dsh、antigravity、scnet、deveco | 常规委派：规划、编码、测试、长任务、并行 |
+| B 严格受限客户端（桌面 UI 自动化或 C 端强风控账号） | phanthy（UI 桥）、doubao、workbuddy、workbuddyai、raccoon、grok | **只做纯前端任务委派**：只经界面输入框 + 工作区识别派任务、读回复；不改配置/数据库/内部接口/签名；不并发、不多开、不批量、不高频；单账号；人工在场；出现风控/验证码立即停 |
+| C 第三方中转（自定义 `ANTHROPIC_BASE_URL` 等） | claudeAgent（如走 spanagent 等中转） | 不当官方通道；注意 key 失效、限流与数据经第三方；不用于敏感数据 |
+
+### 5.2 纯前端任务委派清单（B 级）
+
+- 只做：在客户端界面新建/打开任务 → 选工作区 → 输入框粘贴任务 → 点运行 → 等完成 → 复制回复。
+- 不做：改客户端配置/数据库/本地存储、抓包重放、伪造签名、调用内部接口、批量并发、多账号切换、绕过验证码。
+- 节奏：单账号、低频、串行；一个任务完成后确认回复再发下一个；异常/限流/验证码立即停并告知用户。
+- 多机协作时：同一平台账号不要在多台机器同时并发；各机用各自本机登录态。
+
+### 5.3 PhanthyWork UI 桥（`bridges/phanthy-ui-acp.py`）
+
+- 依赖：Python 3 + `uiautomation`、`comtypes`（`python -m pip install uiautomation`）；PhanthyWork 桌面端已登录并保持运行。
+- 环境变量：`PHANTHY_EXE`（桌面端路径，默认按检测结果写入）、`PHANTHY_UI_POLL_SEC`（1.5）、`PHANTHY_UI_MAX_TURN_SEC`（1800）、`PHANTHY_UI_START_TIMEOUT`（90）、`PHANTHY_UI_READY_TIMEOUT`（25）。
+- 流程：EnumWindows 找标题 `PhanthyWork` 窗口 → `Chrome_RenderWidgetHostHWND` → UI Automation 树 → 按中文控件名（`新建任务`、`选择项目...`、`打开本地文件夹`、`运行`、`已完成`、`Copy reply`）操作 → 取回复文本 → 以 ACP `agent_message_chunk` 回流。
+- 故障：界面未就绪/树为空 → 确认桌面端已打开并登录；「本地服务暂未恢复 / 会话列表加载失败」→ 重启 PhanthyWork 桌面端；回复带「已完成 N 秒」→ 检查回复提取的几何过滤。
+- 每个 ACP session 对应一个会话标题，后续轮次按标题重新打开以延续上下文。
+
+## 6. 技能（Skill）机制速查
+
+- T3 扫描：`<HOME>/.cursor/skills`、`<HOME>/.agents/skills`、`<HOME>/.codex/skills`、`<HOME>/.claude/skills`（用户级）+ 项目下同名 4 个 + `<HOME>/.cursor/skills-cursor`（系统级）；子目录需 `SKILL.md`。
+- 触发：`$` 原生提及（插入 `$name `）；`:` 读取 `SKILL.md` 全文插入草稿（全 Provider 通用）；`/skill:name` 走 Provider 原生投递。
+- 各 Provider 原生技能目录：`~/.claude/skills`（claudeAgent）、`~/.agents/skills`（doubao）、`~/.zcode/skills`（zcode）、`~/.dsh/skills`（dsh）、`~/.box-agent/skills`（raccoon）、`~/.phanthy-code/skills`（phanthy）；WorkBuddy 走隔离 profile 内置插件。
+- 项目级落点 `.qoder/skills`、`.zcode/skills`、`.workbuddy/skills`、`.dsh/skills` 只对各自 CLI 生效；T3 全 Provider 可见需 `.claude/skills` 或 `.agents/skills`。
