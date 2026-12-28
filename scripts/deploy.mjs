@@ -47,14 +47,13 @@ const DISPLAY_NAMES = {
 // 说明：claudeAgent 已退出队伍（没有 opus 的第三方中转）；magpie 网关模型只在 zcode 里考虑（zcode-default 背后走 magpie）。
 const TIER_CHAINS = {
   S: {
-    label: 'S 档 最强（规划 / 复核 / 复杂推理：kimi-k3.1 / minimax-m4 / ds1214；已移除 scnet）',
+    label: 'S 档 最强（规划最优先 kimi-k3.1：teleagent → zcode/auto → minimax-m4 → ds1214 → deveco；已移除 scnet）',
     chain: [
-      { instanceId: 'deveco', model: 'deveco/DeepSeek-V4.1-Flash-1214', risk: 'A' },
       { instanceId: 'teleagent', model: 'kimi-k3.1-pro-a', risk: 'A' },
-      // zcode 改走 magpie 指定模型（Kimi-K3.1 → MiniMax-M4 → DeepSeek-V4.1-Flash-1214）
       { instanceId: 'zcode', model: 'auto/kimi-k3.1-pro', risk: 'A' },
       { instanceId: 'zcode', model: 'trae-cn/minimax-m4-max', risk: 'A' },
       { instanceId: 'zcode', model: 'trae-cn/deepseek-v4.1-flash-1214', risk: 'A' },
+      { instanceId: 'deveco', model: 'deveco/DeepSeek-V4.1-Flash-1214', risk: 'A' },
       { instanceId: 'workbuddyai', model: 'kimi-k3.1-pro', risk: 'B' },
       { instanceId: 'workbuddyai', model: 'minimax-m4', risk: 'B' },
       { instanceId: 'workbuddyai', model: 'deepseek-v4.1-flash', risk: 'B' },
