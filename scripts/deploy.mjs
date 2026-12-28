@@ -1043,7 +1043,8 @@ async function main() {
     const cache = readCacheStatus(id);
     let info;
     if (id === 'deveco') {
-      info = { state: 'optional', evidence: '默认停用（enabled:false），需要时双击 Login-DevEco.cmd 登录华为 ID 并改 enabled=true' };
+      if (cache && cache.status === 'ready') info = { state: 'reused', evidence: 'T3 探测 status=ready（已登录华为 ID，deploy 保留 enabled 现状）' };
+      else info = { state: 'optional', evidence: '默认停用（首次接入 enabled:false），需要时双击 Login-DevEco.cmd 登录华为 ID 并改 enabled=true' };
     } else if (id === 'zhipu') {
       const evd = zhipuLoginEvidence(detected.zhipu.userData);
       if (cache && cache.status === 'ready') info = { state: 'reused', evidence: `T3 探测 status=ready（${evd.evidence}）` };
@@ -1250,7 +1251,11 @@ async function main() {
   if (detected.teleagent) entries.teleagent = mkEntry('teleagent', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'teleagent-acp.mjs')]));
   if (detected.dsh) entries.dsh = mkEntry('dsh', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'dsh-acp-launcher.mjs')]));
   if (detected.raccoon) entries.raccoon = mkEntry('raccoon', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'raccoon-acp-launcher.mjs')]));
-  if (detected.deveco) entries.deveco = mkEntry('deveco', mkConfig(detected.deveco.exe, ['acp'], 'opencode-login'), false);
+  if (detected.deveco) {
+    let prevEnabled = false;
+    try { prevEnabled = JSON.parse(fs.readFileSync(path.join(T3_HOME, 'userdata', 'settings.json'), 'utf8'))?.providerInstances?.deveco?.enabled === true; } catch {}
+    entries.deveco = mkEntry('deveco', mkConfig(detected.deveco.exe, ['acp'], 'opencode-login'), prevEnabled);
+  }
   if (detected.antigravity) entries.antigravity = mkEntry('antigravity', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'antigravity-acp-launcher.mjs')]));
   if (detected.phanthy) {
     const useUi = Boolean(detected.phanthy.python && detected.phanthy.appExe);
@@ -1330,7 +1335,7 @@ async function main() {
     let idx = 1;
     for (const id of ALL_PROVIDERS) {
       if (!entries[id]) continue;
-      const note = id === 'deveco' ? '【已接入但默认停用，需要时改 enabled=true】' : '【已启用】';
+      const note = id === 'deveco' ? (entries.deveco && entries.deveco.enabled === false ? '【已接入但停用（enabled:false），需要时改 enabled=true】' : '【已启用】') : '【已启用】';
       lines.push(`${idx++}. ${DISPLAY_NAMES[id]}  —— Provider ID: ${id}  ${note}`);
     }
     if (entries.team) {
@@ -1363,7 +1368,7 @@ async function main() {
     if (detected.teleagent) lines.push('- TeleAgent (星辰)：复用 TeleAgent 桌面版已登录账号（自动解密本地 token），无需重新登录；token 过期时打开桌面版重登即可。');
     if (detected.dsh) lines.push('- DeepSeek Harness (dsh)：复用本机 DSH 桌面版/CLI 的登录态（DSH_HOME），默认模型已自动切到可用渠道。');
     if (detected.raccoon) lines.push('- 商汤小浣熊 (Raccoon)：复用桌面版登录态；若提示 403 账号无权访问，请在桌面版重新登录/换号后重启 T3。');
-    if (detected.deveco) lines.push('- DevEco Code：需双击 Login-DevEco.cmd 登录华为 ID，并把 settings.json 中 deveco.enabled 改为 true。');
+    if (detected.deveco) lines.push('- DevEco Code：已登录（cache ready）则直接可用；未登录时双击 Login-DevEco.cmd 登录华为 ID 并把 settings.json 中 deveco.enabled 改为 true（deploy 会保留已启用状态，不会重置为停用）。');
     if (detected.antigravity) lines.push('- Antigravity (Google)：需先能访问 Google OAuth（外网代理有效），双击 Login-Antigravity.cmd 完成 agy 登录（或在 T3 里点 Continue with Google）。未登录时状态为 warning/unauthenticated。');
     if (detected.phanthy) {
       const ui = detected.phanthy.python && detected.phanthy.appExe;

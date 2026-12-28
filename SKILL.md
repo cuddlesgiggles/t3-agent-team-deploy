@@ -81,7 +81,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | `teleagent` | TeleAgent (星辰) | `bridges/teleagent-acp.mjs` ↔ Go 内核 HTTP/SSE | 自动解密桌面版本地 token，无需重登 | 常规 | 数据隔离在 `providers/profiles/teleagent`；默认 `chat-pro`，可选 8 个模型 |
 | `dsh` | DeepSeek Harness (dsh) | `dsh-acp-launcher.mjs` 包装原生 `dsh acp` | 复用 `DSH_HOME` 登录与配置 | 常规 | 默认自动切 `deepseek-account/deepseek-flash`；技能池 `~/.dsh/skills` |
 | `raccoon` | 商汤小浣熊 (Raccoon) | `raccoon-acp-launcher.mjs` 包装官方 `box-agent-acp.exe` | 复用 `.box-agent/config/auth.json` | 纯前端（C 端账号） | 通过 `_meta.llm_binding` 注入 hosted profile；技能池 `~/.box-agent/skills` |
-| `deveco` | DevEco Code (鸿蒙) | 直接运行 `deveco.exe acp` | `Login-DevEco.cmd` 登录华为 ID | 常规 | 部署时默认 `enabled:false`，需要时改 `true` |
+| `deveco` | DevEco Code (鸿蒙) | 直接运行 `deveco.exe acp` | `Login-DevEco.cmd` 登录华为 ID | 常规 | 首次接入默认 `enabled:false`；已登录并启用后 `deploy.mjs` 保留启用状态（不会重置为停用）；免费额度约 5 亿 token/天（社区数据，每分钟 50 次请求） |
 | `antigravity` | Antigravity (Google) | 官方 `agy.exe acp --process-per-session`（包装器） | `Login-Antigravity.cmd` 或 T3 中「Continue with Google」 | 常规 | 未登录时 T3 显示 `warning` / `unauthenticated`（模型仍列出）；**必须外网代理能通 Google OAuth** |
 | `phanthy` | PhanthyWork (Phanthy) | **默认** `bridges/phanthy-ui-acp.py` 桌面 UI 桥（Python + uiautomation：选工作区 → 新建/续开任务 → 输入框填提示词 → 点运行 → 读回复）；无 Python/uiautomation 时回退 `phanthy-codeo.exe acp` 旧方案 | 复用桌面版已登录账号；桌面端需保持运行 | **纯前端（严格受限）** | 官方云拒绝非桌面推理（403），故走界面层；免费号 CLI 会 402；只给任务、读回复，不改配置不并发 |
 | `scnet` | SCnet (超算互联网) | 自写 `bridges/scnet-acp.mjs` 直连客户端本地命名管道 RPC | 复用「计算服务」客户端登录态（未运行自动拉起） | 常规 | 31 个模型下拉（`SCNet-Max` 默认）、自动批准操作、退出清理 SCnet 会话；**推理需账户余额**（0 余额返回 402 `model.quota_exceeded`，桥接器自动输出中文充值提示） |
@@ -199,7 +199,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | `phanthy` | `~/.phanthy-code/.credentials.json` + PhanthyWork 桌面端已登录（UI 桥复用桌面账号） |
 | `zhipu` | `%APPDATA%\ChatGLM\Network\Cookies` + `logs/main.log` 里的登录 token 记录（不读取/不打印 token 内容；UI 桥复用桌面端登录态） |
 | `antigravity` | `~/.gemini/antigravity`（需 OAuth 有效且代理能通 Google） |
-| `deveco` | 默认停用（`enabled:false`），需要时再登录华为 ID |
+| `deveco` | 首次接入默认停用（`enabled:false`）；已登录且 `caches/deveco.json` 为 ready 时保持启用，不再强制停用 |
 
 1. **只在复用不到时引导用户登录**：双击 `T3_DIR` 下的 `Login-*.cmd`（由资源管理器/用户本人执行，不要在沙箱终端里直接拉起）。ZCode / TeleAgent / dsh / 小浣熊 / Grok / SCnet / 豆包 / 智谱清言 通常可直接复用本机登录态，无需重登。Phanthy 桌面 UI 桥需要 PhanthyWork 桌面端已登录并保持运行；智谱清言 UI 桥会自动带 `--remote-debugging-port=9333` 启动桌面端（若用户手动开着它且没有调试端口，需先完全退出再重试）。
 2. **启动 T3**：双击 `Start-T3-Clean.cmd`（或已打开的 T3 桌面端会热加载 `settings.json`）。等 5–15 秒让 T3 完成各 Provider 探测，读取 `T3_DIR/home/caches/<id>.json`，确认 `status: "ready"` 与模型列表；同时确认 `caches/team.json` 为 `ready` 且模型含 `team, S, M, L`（Agent Team 路由可用）。

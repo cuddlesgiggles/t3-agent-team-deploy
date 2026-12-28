@@ -21,7 +21,7 @@
 | 小浣熊报 `403 当前账号无权访问该模型或接口` | 账号被平台禁用（`/model_catalog` 返回 `COMMON_USER_DISABLED`）或选了未开通/已下架模型 | 打开小浣熊桌面版换正常账号重登（刷新 `.box-agent\config\auth.json`）后重启 T3；模型选当前目录里存在的（如 `sn-sensenova-6-9-flash`） |
 | 小浣熊模型列表是旧的 / 缺新模型 | 桌面版登录后 `model-profiles.json` 更新但 T3 缓存未刷新 | 包装器会自动读取最新 profile；在 T3 里把 raccoon `enabled` 切 false/true 触发重探或重启 T3 |
 | 小浣熊 `session/set_model` 返回 -32601 | box-agent 不支持该方法 | 由 `raccoon-acp-launcher.mjs` 拦截并在 `session/prompt._meta.llm_binding` 注入所选模型（不要直接改 T3 配置直连 exe） |
-| DevEco 返回 `temporarily suspended due to multiple anomalous usage records` | 华为账号被平台风控封停 | 换未封禁华为号：`deveco providers logout deveco` → `Login-DevEco.cmd` 重登；或等解封；平时保持 `enabled:false` |
+| DevEco 返回 `temporarily suspended due to multiple anomalous usage records` | 华为账号被平台风控封停 | 换未封禁华为号：`deveco providers logout deveco` → `Login-DevEco.cmd` 重登（新号登录后 `caches/deveco.json` 会变 ready，`deploy.mjs` 保留 `enabled:true`）；或等解封；封停期间改 `enabled:false` |
 | 改完 `settings.json` T3 没反应 | 同内容重写不触发 watcher | 改一处内容（切换 `enabled`）或重启 T3；确认 `T3CODE_HOME` 指向正确目录 |
 | `t3` 命令找不到或报连不上 server | 未设置 `T3CODE_HOME` 或 T3 桌面端未运行 | `setx T3CODE_HOME "E:\T3Code\home"` 并重开终端；先启动 T3 桌面端 |
 | 用户 T3 侧栏看不到自己的项目（如 `duodao`） | T3 侧栏主列表是线程列表，项目名下 0 线程时不显示 | 侧栏 `Projects` 下拉筛选该项目，在其中新建第一个线程 |

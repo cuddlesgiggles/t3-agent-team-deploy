@@ -216,7 +216,7 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 | `phanthy` | `~/.phanthy-code/.credentials.json` + PhanthyWork 桌面端已登录 | UI 桥直接用桌面端账号，桌面端保持运行即可 |
 | `zhipu` | `%APPDATA%\ChatGLM\Network\Cookies` + `logs/main.log` 的登录 token 记录 | UI 桥以调试端口启动桌面端，沿用 C 端登录态；只读判定，不打印 token |
 | `antigravity` | `~/.gemini/antigravity` | 需 OAuth 有效且代理通 Google；缓存 `warning` 即需用户授权 |
-| `deveco` | 默认停用（`enabled:false`） | 需要时 `Login-DevEco.cmd` 并改 `enabled:true` |
+| `deveco` | 首次接入默认停用（`enabled:false`）；已登录（`caches/deveco.json` ready）后保持启用 | 需要时 `Login-DevEco.cmd` 登录华为 ID 并改 `enabled:true` |
 
 ### 7.3 对 Agent 的行为要求
 
