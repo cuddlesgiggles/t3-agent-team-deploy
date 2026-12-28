@@ -121,7 +121,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 
 - 每档是一条**降级链**（缺谁自动换下一个，见下节「缺省 Agent 的应对层级」）；**`claudeAgent` 已退出队伍**（没有 opus 的第三方中转），**magpie 网关模型只在 zcode 内考虑**（`zcode-default` 背后走 magpie，不单列为独立 Provider）：
   - S 档 最强（规划/复核/复杂推理）：`teleagent/chat-flagship` → `scnet/GLM-5.4` → `zcode/zcode-default` → `workbuddyai/gpt-6.3-astra` → `doubao/person-glm-5-4` → `workbuddy/glm-5.4` → `raccoon/sn-sensenova-6-9-flash`
-  - M 档 中等（执行/日常编码）：`teleagent/chat-pro` → `scnet/DeepSeek-V4.1-Flash-261214` → `zcode/zcode-default` → `doubao/person-deepseek-v4-1-flash-261017` → `workbuddyai/deepseek-v4.1-flash` → `workbuddy/deepseek-v4.1-flash` → `raccoon/sn-deepseek-v4-1-flash-1214`
+  - M 档 中等（执行/日常编码）：`teleagent/chat-pro` → `scnet/DeepSeek-V4.1-Flash-261214` → `deveco/DeepSeek-V4.1-Flash-1214` → `zcode/zcode-default` → `doubao/person-deepseek-v4-1-flash-261017` → `workbuddyai/deepseek-v4.1-flash` → `workbuddy/deepseek-v4.1-flash` → `raccoon/sn-deepseek-v4-1-flash-1214`
   - L 档 低耗/免费（简单问题/标题等文本生成/压缩上下文）：`teleagent/chat-nano` → `scnet/GLM-5.3-Flash` → `zcode/zcode-default` → `workbuddyai/hy4flash-free` → `workbuddy/hy4flash-free` → `doubao/seed-lite-7b` → `raccoon/sn-sensenova-6-8-flash-lite` → `zhipu/GLM-5.3-Flash`（R 类，需 `--allow-restricted`） → `phanthy/Phai-A1`（R 类，需 `--allow-restricted`）
 - `settings.json` 全局键：`defaultModelSelection`（新线程默认，取 M 档链首选）、`fallbackModelSelection`（兜底，M 档链次选）、`textGenerationModelSelection`（标题等文本生成，取 L 档链首选）、`backgroundCompactionEnabled: true`、`idleCompaction: "onReturn"`、`workflowsEnabled: true`。部署脚本会按本机实际可用 Provider 自动填入；已配置但本机缺失/停用的会自动替换并给出 warning。
 - 定义文件：`<T3_HOME>/workflows/tiered-delivery.ts`、`quick-task.ts`（文件名需匹配 `[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)`；注册成功后服务日志 `server.trace.ndjson` 有 `Workflows registered`）。
@@ -158,8 +158,8 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 
 | 缺失情况 | 工作安排 |
 |---|---|
-| 缺 `doubao` | M 档仍由 `teleagent/chat-pro` → `scnet` → `zcode` 兜住；L 档 `teleagent/chat-nano` → `scnet/GLM-5.3-Flash` → `zcode` |
-| 缺 `teleagent` | M 档降到 `scnet/DeepSeek-V4.1-Flash-261214` → `zcode/zcode-default` → `doubao/person-deepseek-v4-1-flash-261017` |
+| 缺 `doubao` | M 档仍由 `teleagent/chat-pro` → `scnet` → `deveco` → `zcode` 兜住；L 档 `teleagent/chat-nano` → `scnet/GLM-5.3-Flash` → `zcode` |
+| 缺 `teleagent` | M 档降到 `scnet/DeepSeek-V4.1-Flash-261214` → `deveco/DeepSeek-V4.1-Flash-1214` → `zcode/zcode-default` → `doubao/person-deepseek-v4-1-flash-261017` |
 | 缺 `scnet` / `zcode` / `raccoon` / `grok` / `antigravity` / `deveco` | 不影响团队，只少一个通道；链会自动跳过 |
 | 缺 `phanthy` / `zhipu`（或桌面端未开 / 缺 Python+uiautomation / 调试端口被占用） | 不做纯前端 UI 委派，该能力直接跳过；其余流程照常 |
 | 只剩 1 个 Provider | S/M/L 三档全部落到它（用它可用模型挑最强/最省）；若只剩受限客户端，则只接纯前端任务，编码/测试改人工或补接官方通道 |

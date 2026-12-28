@@ -56,6 +56,7 @@ export const TIER_CHAINS = {
     chain: [
       { instanceId: 'teleagent', model: 'chat-pro', risk: 'A' },
       { instanceId: 'scnet', model: 'DeepSeek-V4.1-Flash-261214', risk: 'A' },
+      { instanceId: 'deveco', model: 'deveco/DeepSeek-V4.1-Flash-1214', risk: 'A' },
       { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
       { instanceId: 'doubao', model: 'person-deepseek-v4-1-flash-261017', risk: 'B' },
       { instanceId: 'workbuddyai', model: 'deepseek-v4.1-flash', risk: 'B' },
@@ -201,6 +202,8 @@ export function resolveTier(tier, flags = {}, state = loadProviderState()) {
 }
 
 const fmt = (m) => `${m.instanceId}/${m.model}`;
+// 展示用：deveco 的 modelId 本身带 `deveco/` 前缀（ACP 要求），避免显示成 deveco/deveco/...
+const disp = (m) => (String(m.model).startsWith(m.instanceId + '/') ? m.model : fmt(m));
 
 function runT3(args, { inherit = true } = {}) {
   const res = spawnSync(T3_EXE, args, { encoding: 'utf8', stdio: inherit ? ['ignore', 'inherit', 'inherit'] : ['ignore', 'pipe', 'pipe'], env: { ...process.env, T3CODE_HOME: T3_HOME } });
@@ -229,9 +232,9 @@ function show() {
         : (overQuota
           ? q.reason
           : (res && res.instanceId === c.instanceId && res.model === c.model ? '<= 本机当前解析' : ''));
-      console.log(`    ${mark} ${c.instanceId}/${c.model}  [${c.risk}${c.restricted ? ',仅 --allow-restricted' : ''}]  ${note}`);
+      console.log(`    ${mark} ${disp(c)}  [${c.risk}${c.restricted ? ',仅 --allow-restricted' : ''}]  ${note}`);
     }
-    console.log(`    => 解析结果: ${res ? fmt(res) : '无'}`);
+    console.log(`    => 解析结果: ${res ? disp(res) : '无'}`);
   }
   console.log('\nsettings.json 当前模型相关设置:');
   console.log('  defaultModelSelection      =', JSON.stringify(s.defaultModelSelection ?? null));
@@ -281,33 +284,33 @@ function plan(flags) {
   }
   if (flags.json) { console.log(JSON.stringify(out, null, 2)); return; }
   for (const [tier, r] of Object.entries(out)) {
-    console.log(`${tier} => ${r.error ? '无可用模型: ' + r.error : `${fmt(r)}  [risk ${r.risk}] (${r.reason})`}`);
+    console.log(`${tier} => ${r.error ? '无可用模型: ' + r.error : `${disp(r)}  [risk ${r.risk}] (${r.reason})`}`);
   }
 }
 
 function resolveCmd(tier, flags) {
   const r = resolveTier(tier, flags);
   if (flags.json) console.log(JSON.stringify(r));
-  else console.log(fmt(r));
+  else console.log(disp(r));
 }
 
 function useTier(tier, threadId, flags) {
   if (!threadId) throw new Error('缺少 threadId');
   const m = resolveTier(tier, flags);
-  console.log(`将线程 ${threadId} 切换到 ${fmt(m)} [risk ${m.risk}] (${m.reason})`);
+  console.log(`将线程 ${threadId} 切换到 ${disp(m)} [risk ${m.risk}] (${m.reason})`);
   runT3(['thread', 'configure', threadId, '--base-dir', T3_HOME, '--provider', m.instanceId, '--model', m.model]);
 }
 
 function compact(threadId, flags) {
   if (!threadId) throw new Error('缺少 threadId');
   const m = resolveTier('L', flags);
-  console.log(`[压缩前] 将线程 ${threadId} 切到低耗档 ${fmt(m)}（压缩将使用此模型）`);
+  console.log(`[压缩前] 将线程 ${threadId} 切到低耗档 ${disp(m)}（压缩将使用此模型）`);
   runT3(['thread', 'configure', threadId, '--base-dir', T3_HOME, '--provider', m.instanceId, '--model', m.model]);
   console.log('现在请在 T3 界面里对这条线程执行「压缩」（或等待空闲压缩完成）。');
   if (flags.restore) {
     const r = resolveTier(flags.restore, {});
     console.log(`压缩完成后执行恢复：node {{T3_DIR}}/tools/t3-model-tier.mjs use ${String(flags.restore).toUpperCase()} ${threadId}`);
-    console.log(`（将恢复为 ${fmt(r)}）`);
+    console.log(`（将恢复为 ${disp(r)}）`);
   }
 }
 

@@ -63,6 +63,7 @@ const TIER_CHAINS = {
     chain: [
       { instanceId: 'teleagent', model: 'chat-pro', risk: 'A' },
       { instanceId: 'scnet', model: 'DeepSeek-V4.1-Flash-261214', risk: 'A' },
+      { instanceId: 'deveco', model: 'deveco/DeepSeek-V4.1-Flash-1214', risk: 'A' },
       { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
       { instanceId: 'doubao', model: 'person-deepseek-v4-1-flash-261017', risk: 'B' },
       { instanceId: 'workbuddyai', model: 'deepseek-v4.1-flash', risk: 'B' },

@@ -178,6 +178,9 @@ function createAcpClient(child, onChunk) {
   return { request, stderr: () => stderrTail };
 }
 
+// 展示用：deveco 的 modelId 自带 deveco/ 前缀，避免出现 deveco/deveco/...
+const dispModel = (id, m) => (String(m).startsWith(id + "/") ? m : id + "/" + m);
+
 function withTimeout(promise, ms, label) {
   let timer;
   const t = new Promise((_, reject) => {
@@ -212,7 +215,7 @@ async function runOnTier({ tier, text, cwd, onChunk, session, allowRestricted = 
       logErr('quota check skipped:', e.message);
     }
   }
-  logErr(`tier ${tier} -> ${instanceId}/${model}${resolved.risk === 'R' ? ' (R restricted)' : ''}`);
+  logErr(`tier ${tier} -> ${dispModel(instanceId, model)}${resolved.risk === 'R' ? ' (R restricted)' : ''}`);
   const child = spawnProvider(instanceId);
   session.child = child;
   const client = createAcpClient(child, onChunk);
@@ -244,7 +247,7 @@ async function runOnTier({ tier, text, cwd, onChunk, session, allowRestricted = 
     const res = await withTimeout(
       client.request('session/prompt', { sessionId: sid, prompt: [{ type: 'text', text }] }),
       STAGE_TIMEOUT_MS,
-      `${instanceId}/${model} 执行`
+      `${dispModel(instanceId, model)} 执行`
     );
     return { cancelled: session.aborted || res?.stopReason === 'cancelled', instanceId, model, stopReason: res?.stopReason };
   } finally {
@@ -403,7 +406,7 @@ async function handlePrompt(session, text) {
       throw e;
     }
     const restrictedNote = resolvedInfo.risk === 'R' ? ' · R 类仅纯前端' : '';
-    sendTextChunk(session.id, `\n\n── ${label} · ${resolvedInfo.instanceId}/${resolvedInfo.model}${restrictedNote} ──\n`);
+    sendTextChunk(session.id, `\n\n── ${label} · ${dispModel(resolvedInfo.instanceId, resolvedInfo.model)}${restrictedNote} ──\n`);
     let out = '';
     const r = await runOnTier({
       tier,
