@@ -98,12 +98,12 @@ T3="E:\T3Code\bin\t3.cmd"
 |---|---|---|
 | S | 规划、复杂问题、复核 | `teleagent/chat-flagship`(A) → `scnet/GLM-5.4`(A) → `zcode/zcode-default`(A) → `workbuddyai/gpt-6.3-astra`(B) → `doubao/person-glm-5-4`(B) → `workbuddy/glm-5.4`(B) → `raccoon/sn-sensenova-6-9-flash`(B) |
 | M | 执行、日常编码 | `teleagent/chat-pro`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `zcode/zcode-default`(A) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) |
-| L | 简单问题、标题等文本生成、压缩上下文 | `teleagent/chat-nano`(A) → `scnet/GLM-5.3-Flash`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `phanthy/Phai-A1`(R, 需 `--allow-restricted`) |
+| L | 简单问题、标题等文本生成、压缩上下文 | `teleagent/chat-nano`(A) → `scnet/GLM-5.3-Flash`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`) → `phanthy/Phai-A1`(R, 需 `--allow-restricted`) |
 
 ### 4.1 解析规则（`t3-model-tier.mjs plan|resolve|show`）
 
 - 可用 = `settings.json` 已接入且 `enabled !== false` + `caches/<id>.json` 的 `status` 为 `ready`（或 T3 未启动无缓存时按已接入判定）+ 该 Provider 的 `models[].slug` 含候选模型；内置 `codex` **必须有 `ready` 缓存才算可用**；`claudeAgent` 已退役（`RETIRED_PROVIDERS`），永不参与分档。
-- 链上全不可用 → 兜底从任意可用 Provider 取默认模型（跳过 `claudeAgent`）；`phanthy`（R 类桌面 UI 桥）永远不自动选，除非显式 `--allow-restricted`。
+- 链上全不可用 → 兜底从任意可用 Provider 取默认模型（跳过 `claudeAgent`）；`zhipu`、`phanthy`（R 类桌面 UI 桥）永远不自动选，除非显式 `--allow-restricted`。
 - 风险顺序即链顺序：有 A 类官方通道时 S/M 档不会落到 B 类；B 类只做兜底且只接纯前端任务。
 - 部署脚本 `deploy.mjs` 用同一套链解析并写入/修正 `settings.json` 的 `defaultModelSelection`（M 首选）、`fallbackModelSelection`（M 次选）、`textGenerationModelSelection`（L 首选）；本机缺失的已配置 Provider 会被替换并 warning。
 
@@ -114,7 +114,7 @@ T3="E:\T3Code\bin\t3.cmd"
 | 缺 `doubao` | M 档由 `teleagent/chat-pro` → `scnet` → `zcode` 兜住；L 档 `teleagent/chat-nano` → `scnet/GLM-5.3-Flash` → `zcode` |
 | 缺 `teleagent` | M 档降 `scnet/DeepSeek-V4.1-Flash-261214` → `zcode/zcode-default` → `doubao/person-deepseek-v4-1-flash-261017` |
 | 缺 `scnet` / `zcode` / `raccoon` / `grok` / `antigravity` / `deveco` | 不影响团队，只少一个通道，链自动跳过 |
-| 缺 `phanthy`（或桌面端未开 / 缺 Python+uiautomation） | 不做纯前端 UI 委派，该能力直接跳过；其余流程照常 |
+| 缺 `phanthy` / `zhipu`（或桌面端未开 / 缺 Python+uiautomation / 调试端口被占用） | 不做纯前端 UI 委派，该能力直接跳过；其余流程照常 |
 | 只剩 1 个 Provider | S/M/L 三档全落到它（用它可用模型挑最强/最省）；只剩受限客户端时只接纯前端任务，编码/测试改人工或补接官方通道 |
 | 某 Provider 临时故障（未登录 / 402 / key 过期） | 解析器跳过；已开线程 `t3-model-tier.mjs use <档> <threadId>` 切到解析后的可用模型继续 |
 | 新机器/换盘安装 | `deploy.mjs` 全盘扫描检测（任意盘符，含 `<盘>:\Program Files\...`），检测到谁就按谁填链 |
@@ -141,12 +141,13 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 - 在 T3 新建线程的**模型选择器**里直接选：
   - `team`：多 Agent 全流程（1/4 S 规划 → 2/4 M 执行 → 3/4 S 复核 → 4/4 L 汇总），每步实时流式输出阶段标题与模型；
   - `S` / `M` / `L`：单档路由，按降级链解析本机可用 Provider 后代理到其 ACP 桥接器（不含受限项）；
-  - `L-restricted`：L 档，但给 `t3-model-tier.mjs resolve L` 加 `--allow-restricted`，降级链末尾的 `phanthy/Phai-A1`（R 类）可被兜底选中；
+  - `L-restricted`：L 档，但给 `t3-model-tier.mjs resolve L` 加 `--allow-restricted`，降级链末尾的 `zhipu/GLM-5.3-Flash`、`phanthy/Phai-A1`（R 类）可被兜底选中；
   - `phanthy`：显式指定 phanthy（R 类桌面 UI 桥，`Phai-A1`），仅纯前端任务：单账号、不并发、不多开、人工在场、出现风控立即停；
-  - 全流程的显式开关：环境变量 `TEAM_ROUTER_ALLOW_RESTRICTED=1` 时，`team` 的每个阶段解析都允许 phanthy 兜底（默认关闭，只走 A/B 类）。
+  - `zhipu`：显式指定智谱清言（R 类桌面 UI 桥，`GLM-5.3-Flash`，CDP 驱动官方桌面端），仅纯前端任务：单账号、不并发、不多开、人工在场、出现风控立即停；
+  - 全流程的显式开关：环境变量 `TEAM_ROUTER_ALLOW_RESTRICTED=1` 时，`team` 的每个阶段解析都允许 R 类（`zhipu`/`phanthy`）兜底（默认关闭，只走 A/B 类）。
 - 路由桥内部调用 `t3-model-tier.mjs resolve <档> --json` 解析模型，再按 `settings.json` 的 `providerInstances[实例].config.commandPath/commandArgs` 启动对应 Provider 桥；不新建 T3 子线程，全部输出落在当前线程。
 - **远端执行机**：`deploy.mjs` 无条件渲染 `bridges/team-router-acp.mjs` 并写入 `entries.team`（模板里 `{{T3_DIR}}`/`{{T3_HOME_FWD}}`/`{{NODE_EXE_FWD}}` 按该机路径渲染），所以远端跑完部署/更新后模型选择器同样有「Agent Team (路由)」。远端任务直接在主控机 T3 界面切环境后选它即可；远端也可在 `多Agent使用说明.txt` / `t3-model-tier.mjs show` 里核对 `caches/team.json` 为 ready 且模型含 `team, S, M, L`。
-- 前置条件：T3 服务运行中；首次写入后 T3 会自动探测并生成 `caches/team.json`（status=ready，models: team, S, M, L）；若模型选择器没出现，重开新建线程对话框或重启 T3。
+- 前置条件：T3 服务运行中；首次写入后 T3 会自动探测并生成 `caches/team.json`（status=ready，models: team, S, M, L, L-restricted, phanthy, zhipu）；若模型选择器没出现，重开新建线程对话框或重启 T3。
 
 ## 5. 风控与纯前端任务委派边界
 
@@ -155,7 +156,7 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 | 等级 | Provider | 允许的委派 |
 |---|---|---|
 | A 官方直连（官方 CLI/接口、单账号） | zcode、teleagent、dsh、antigravity、scnet、deveco | 常规委派：规划、编码、测试、长任务、并行 |
-| B 严格受限客户端（桌面 UI 自动化或 C 端强风控账号） | phanthy（UI 桥）、doubao、workbuddy、workbuddyai、raccoon、grok | **只做纯前端任务委派**：只经界面输入框 + 工作区识别派任务、读回复；不改配置/数据库/内部接口/签名；不并发、不多开、不批量、不高频；单账号；人工在场；出现风控/验证码立即停 |
+| B 严格受限客户端（桌面 UI 自动化或 C 端强风控账号） | phanthy（UI 桥）、zhipu（智谱清言 CDP UI 桥）、doubao、workbuddy、workbuddyai、raccoon、grok | **只做纯前端任务委派**：只经界面输入框 + 工作区识别派任务、读回复；不改配置/数据库/内部接口/签名；不并发、不多开、不批量、不高频；单账号；人工在场；出现风控/验证码立即停 |
 | C 第三方中转（自定义 `ANTHROPIC_BASE_URL` 等） | 不作为团队分档来源 | 不当官方通道；注意 key 失效、限流与数据经第三方；不用于敏感数据。`claudeAgent` 已退出队伍（没有 opus 第三方中转） |
 
 ### 5.2 纯前端任务委派清单（B 级）
@@ -172,6 +173,16 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 - 流程：EnumWindows 找标题 `PhanthyWork` 窗口 → `Chrome_RenderWidgetHostHWND` → UI Automation 树 → 按中文控件名（`新建任务`、`选择项目...`、`打开本地文件夹`、`运行`、`已完成`、`Copy reply`）操作 → 取回复文本 → 以 ACP `agent_message_chunk` 回流。
 - 故障：界面未就绪/树为空 → 确认桌面端已打开并登录；「本地服务暂未恢复 / 会话列表加载失败」→ 重启 PhanthyWork 桌面端；回复带「已完成 N 秒」→ 检查回复提取的几何过滤。
 - 每个 ACP session 对应一个会话标题，后续轮次按标题重新打开以延续上下文。
+
+### 5.4 智谱清言 UI 桥（`bridges/zhipu-ui-acp.mjs`）
+
+- 依赖：Node 22（内置 WebSocket，用 `runtime/node.exe` 即可）；智谱清言桌面端（Electron 壳加载 `https://agentmore.chatglm.cn/`）；本机已登录的 C 端账号。
+- 启动：桥接器先查 `http://127.0.0.1:9333/json/version`；连不上就以 `--remote-debugging-port=9333` 启动桌面端（清理 `ELECTRON_RUN_AS_NODE`、`NODE_OPTIONS`、`CODEBUDDY_*`、代理变量）。**若桌面端已由用户手动打开（无调试端口），需先完全退出再重试**。
+- 环境变量：`ZHIPU_APP_EXE`（桌面端路径，默认按检测结果写入）、`ZHIPU_USER_DATA`（默认 `%APPDATA%\ChatGLM`）、`ZHIPU_CDP_PORT`（9333）、`ZHIPU_STAGE_TIMEOUT_MS`（30 分钟）、`ZHIPU_APP_WAIT_MS`（40s）、`ZHIPU_LOCK_WAIT_MS`（15 分钟）。
+- 模型：`GLM-5.3-Flash`（默认）/ `GLM-5.3` / `GLM-5.4`；`session/set_model` 后在下一次 prompt 前通过界面模型菜单（`.think-mode-button` → `.sender-think-menu__row--model`）切换。
+- 流程：关闭积分弹窗 → 确认「对话」模式 → 新会话点 `新对话`（或已有 `convId` 时导航到 `/chat/general/<id>` 续聊）→ 输入框（`textarea.el-textarea__inner`，原生 setter + `input` 事件）→ 点 `.send-button` → 轮询最后一条 `.assistant-message-item` 里 `.markdown-body` 文本（排除 `.is-full-width` / `task-process-*` 思考块）→ 增量 `agent_message_chunk`；结束条件 = 发送键不再带 `--stop` 且文本稳定 2 次。
+- 串行：桌面端只有一个窗口，用跨进程文件锁 `%APPDATA%\ChatGLM\.t3-zhipu-bridge.lock`（10 分钟过期）+ 进程内队列，同一时间只跑一个任务。
+- 故障：`无法连接智谱清言调试端口` → 先完全退出桌面端再试；`未登录` → 双击 `Login-Zhipu.cmd` 登录；`未捕获到回复` / 12s 无输出 → 看桌面端窗口是否有积分不足/验证/限流提示；模型切换失败只记 stderr，不影响当前对话。
 
 ## 6. 技能（Skill）机制速查
 
@@ -201,6 +212,7 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 | `grok` | `<grokHome>/auth.json`（`~/.grok/auth.json` 或 `D:\grok\home\auth.json`） | OAuth 过期才需 `Login-Grok.cmd`（需代理通 `auth.x.ai`） |
 | `scnet` | `~/.sclaw/agent/auth.json`、`scnet-credentials`、`%APPDATA%\scnet-client\cli\runtime.json` | 复用「计算服务」客户端登录；推理另需账户余额（0 余额 402） |
 | `phanthy` | `~/.phanthy-code/.credentials.json` + PhanthyWork 桌面端已登录 | UI 桥直接用桌面端账号，桌面端保持运行即可 |
+| `zhipu` | `%APPDATA%\ChatGLM\Network\Cookies` + `logs/main.log` 的登录 token 记录 | UI 桥以调试端口启动桌面端，沿用 C 端登录态；只读判定，不打印 token |
 | `antigravity` | `~/.gemini/antigravity` | 需 OAuth 有效且代理通 Google；缓存 `warning` 即需用户授权 |
 | `deveco` | 默认停用（`enabled:false`） | 需要时 `Login-DevEco.cmd` 并改 `enabled:true` |
 

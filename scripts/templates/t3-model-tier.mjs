@@ -11,9 +11,9 @@
 //   - 每档是一条「降级链」：某台电脑缺某个 Agent（或未登录/额度不足/key 过期）时自动换下一个。
 //   - 可用性判定 = settings.json 已接入且启用 + caches/<id>.json 状态为 ready + 模型列表含该 slug；
 //     T3 未启动（无缓存）时仅按「已接入且启用」判定。
-//   - 风险标记：A=官方直连（可常规委派） B=受限客户端（只做纯前端任务委派） R=桌面UI桥（受限+人工在场）。
+//   - 风险标记：A=官方直连（可常规委派） B=受限客户端（只做纯前端任务委派） R=桌面UI桥（受限+人工在场，如 phanthy / zhipu）。
 //   - claudeAgent 已退出队伍（没有 opus 的第三方中转）；magpie 网关模型只在 zcode 内考虑（zcode-default 背后走 magpie）。
-//   - 受限项（B/R）排在官方通道之后；R 类需显式加 --allow-restricted 才会被自动选中。
+//   - 受限项（B/R）排在官方通道之后；R 类（zhipu 智谱清言 / phanthy）需显式加 --allow-restricted 才会被自动选中。
 //   - 上下文压缩（含空闲压缩/手动压缩）使用线程当前模型；compact 会先把线程切到 L 档，压缩完成后再恢复。
 
 import fs from 'node:fs';
@@ -63,6 +63,7 @@ export const TIER_CHAINS = {
       { instanceId: 'workbuddy', model: 'hy4flash-free', risk: 'B' },
       { instanceId: 'doubao', model: 'seed-lite-7b', risk: 'B' },
       { instanceId: 'raccoon', model: 'sn-sensenova-6-8-flash-lite', risk: 'B' },
+      { instanceId: 'zhipu', model: 'GLM-5.3-Flash', risk: 'R', restricted: true },
       { instanceId: 'phanthy', model: 'Phai-A1', risk: 'R', restricted: true },
     ],
   },
@@ -132,8 +133,8 @@ function candidateStatus(c, state) {
 }
 
 // 兜底：链上全不可用时，从任意可用 Provider 里挑一个（优先默认模型 / 非数组型 slug）
-// 桌面 UI 桥（phanthy，R 类）永远不自动选中，除非显式 --allow-restricted。
-const RESTRICTED_PROVIDERS = new Set(['phanthy']);
+// 桌面 UI 桥（zhipu、phanthy，R 类）永远不自动选中，除非显式 --allow-restricted。
+const RESTRICTED_PROVIDERS = new Set(['zhipu', 'phanthy']);
 function pickAnyModel(state, allowRestricted = false, skip = new Set()) {
   for (const p of Object.values(state)) {
     if (!p.enabled || skip.has(p.id) || RETIRED_PROVIDERS.has(p.id)) continue;
@@ -200,7 +201,7 @@ function show() {
     const tc = JSON.parse(fs.readFileSync(path.join(CACHE_DIR, 'team.json'), 'utf8'));
     const ms = (tc.models || []).map((m) => m.slug || m.id).join(', ');
     console.log(`\nAgent Team 路由 Provider (team): ${teamEntry ? (teamEntry.enabled === false ? '已接入但停用' : '已接入') : '未接入'} · 缓存 ${tc.status || 'unknown'} · 模型 ${ms || '无'}`);
-    console.log('  用法：T3 新建线程 → 模型选择器选「Agent Team (路由)」→ team(全流程 S→M→S→L) / S / M / L(单档路由)');
+    console.log('  用法：T3 新建线程 → 模型选择器选「Agent Team (路由)」→ team(全流程 S→M→S→L) / S / M / L(单档路由) / L-restricted(R 类兜底) / phanthy / zhipu(显式 R 类纯前端)');
   } catch {
     console.log('\nAgent Team 路由 Provider (team): 未探测（启动 T3 后自动生成 caches/team.json；deploy.mjs 会自动渲染并接入）');
   }

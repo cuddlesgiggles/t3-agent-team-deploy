@@ -3,9 +3,10 @@
 // 作用：让 T3 的「模型选择器」里直接出现一个 Agent Team 路由 Provider（id: team）。
 //   - team        : 多 Agent 全流程（S 规划 -> M 执行 -> S 复核 -> L 汇总），四步依次调用降级链解析出的本机可用模型
 //   - S/M/L       : 单档路由，按降级链解析后直接代理到对应 Provider 的 ACP 桥接器
-//   - L-restricted: L 档但允许受限兜底（降级链最后一位 phanthy/Phai-A1 可被选中）
+//   - L-restricted: L 档但允许受限兜底（降级链末尾 zhipu/GLM-5.3-Flash、phanthy/Phai-A1 可被选中）
 //   - phanthy     : 显式指定 phanthy（R 类桌面 UI 桥，仅纯前端任务：单账号/不并发/人工在场）
-// 显式开关：环境变量 TEAM_ROUTER_ALLOW_RESTRICTED=1 时，team 全流程各阶段解析也允许 phanthy 兜底（默认关闭）。
+//   - zhipu       : 显式指定智谱清言（R 类桌面 UI 桥，CDP 驱动官方桌面端，仅纯前端任务）
+// 显式开关：环境变量 TEAM_ROUTER_ALLOW_RESTRICTED=1 时，team 全流程各阶段解析也允许 R 类兜底（默认关闭）。
 // 依赖：<T3_HOME>/userdata/settings.json 里的 providerInstances、<T3_DIR>/tools/t3-model-tier.mjs resolve。
 // 只写 JSON-RPC 到 stdout；诊断信息一律写 stderr。
 import fs from 'node:fs';
@@ -21,14 +22,16 @@ const STAGE_TIMEOUT_MS = Number(process.env.TEAM_ROUTER_STAGE_TIMEOUT_MS || 20 *
 const INIT_TIMEOUT_MS = Number(process.env.TEAM_ROUTER_INIT_TIMEOUT_MS || 45000);
 const ALLOW_RESTRICTED_ENV = process.env.TEAM_ROUTER_ALLOW_RESTRICTED === '1';
 const PHANTHY_MODEL = 'Phai-A1';
+const ZHIPU_MODEL = 'GLM-5.3-Flash';
 
 const MODELS = [
   { modelId: 'team', name: 'Agent Team 全流程 (S→M→S→L)', description: 'S 规划 → M 执行 → S 复核 → L 汇总，自动按降级链选模型' },
   { modelId: 'S', name: 'Agent Team · S 档 (规划/复核)', description: '按降级链解析到本机可用的最强模型' },
   { modelId: 'M', name: 'Agent Team · M 档 (执行/编码)', description: '按降级链解析到本机可用的中等模型' },
   { modelId: 'L', name: 'Agent Team · L 档 (低耗/压缩)', description: '按降级链解析到本机可用的低耗模型' },
-  { modelId: 'L-restricted', name: 'Agent Team · L 档 + 受限兜底', description: 'L 档降级链末尾允许 phanthy/Phai-A1（R 类，仅纯前端，单账号不并发）' },
+  { modelId: 'L-restricted', name: 'Agent Team · L 档 + 受限兜底', description: 'L 档降级链末尾允许 zhipu / phanthy（R 类，仅纯前端，单账号不并发）' },
   { modelId: 'phanthy', name: 'Agent Team · phanthy (R 类纯前端)', description: '显式走 PhanthyWork 桌面 UI 桥 (Phai-A1)：只做纯前端任务，人工在场，不并发' },
+  { modelId: 'zhipu', name: 'Agent Team · 智谱清言 (R 类纯前端)', description: '显式走智谱清言桌面 UI 桥 (GLM-5.3-Flash，CDP 驱动官方桌面端)：只做纯前端任务，人工在场，不并发' },
 ];
 const MODEL_IDS = new Set(MODELS.map((m) => m.modelId));
 const MODEL_BY_LOWER = new Map(MODELS.map((m) => [m.modelId.toLowerCase(), m.modelId]));
@@ -317,12 +320,26 @@ async function handlePrompt(session, text) {
     return r.cancelled ? 'cancelled' : 'end_turn';
   }
 
+  // 显式指定智谱清言（R 类桌面 UI 桥，CDP 驱动官方桌面端，仅纯前端任务）
+  if (modelId === 'zhipu') {
+    sendTextChunk(session.id, `\n── zhipu · 智谱清言桌面 UI 桥 (${ZHIPU_MODEL}) · R 类仅纯前端 ──\n`);
+    const r = await runOnTier({
+      tier: 'zhipu',
+      text,
+      cwd,
+      onChunk: (c) => sendTextChunk(session.id, c),
+      session,
+      explicitResolved: { instanceId: 'zhipu', model: ZHIPU_MODEL, risk: 'R' },
+    });
+    return r.cancelled ? 'cancelled' : 'end_turn';
+  }
+
   if (modelId !== 'team') {
     // L-restricted：L 档允许受限兜底；S/M/L：不允许受限
     const tier = modelId === 'L-restricted' ? 'L' : String(modelId).toUpperCase();
     const allowRestricted = modelId === 'L-restricted';
     if (allowRestricted) {
-      sendTextChunk(session.id, '\n[L-restricted：允许降级链末尾 phanthy/Phai-A1（R 类，仅纯前端，单账号不并发，人工在场）]\n');
+      sendTextChunk(session.id, '\n[L-restricted：允许降级链末尾 zhipu/GLM-5.3-Flash、phanthy/Phai-A1（R 类，仅纯前端，单账号不并发，人工在场）]\n');
     }
     const r = await runOnTier({ tier, text, cwd, onChunk: (c) => sendTextChunk(session.id, c), session, allowRestricted });
     return r.cancelled ? 'cancelled' : 'end_turn';
@@ -331,7 +348,7 @@ async function handlePrompt(session, text) {
   // 多 Agent 全流程：S 规划 -> M 执行 -> S 复核 -> L 汇总
   const allowRestricted = ALLOW_RESTRICTED_ENV;
   if (allowRestricted) {
-    sendTextChunk(session.id, '[TEAM_ROUTER_ALLOW_RESTRICTED=1：全流程各阶段允许 phanthy 作为降级链末尾兜底（R 类，仅纯前端）]\n');
+    sendTextChunk(session.id, '[TEAM_ROUTER_ALLOW_RESTRICTED=1：全流程各阶段允许 R 类（zhipu/phanthy）作为降级链末尾兜底（仅纯前端）]\n');
   }
   const stages = [];
   const runStage = async (label, tier, brief) => {

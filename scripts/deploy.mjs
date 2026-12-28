@@ -4,7 +4,7 @@
 // writes T3 providerInstances settings and login scripts, and verifies readiness.
 //
 // Usage:
-//   node deploy.mjs [--t3-dir E:\T3Code] [--only zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco,antigravity,phanthy,scnet,grok]
+//   node deploy.mjs [--t3-dir E:\T3Code] [--only zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco,antigravity,phanthy,scnet,grok,zhipu]
 //                   [--skip id,id] [--home C:\Users\you] [--dry-run] [--no-download-t3] [--no-download-agy]
 //                   [--install-missing] [--no-set-env] [--launch] [--no-verify] [--smoke-test] [--json]
 import fs from 'node:fs';
@@ -23,7 +23,7 @@ const ASSET_DIR = path.join(SKILL_ROOT, 'assets');
 
 const ALL_PROVIDERS = [
   'zcode', 'doubao', 'workbuddy', 'workbuddyai', 'teleagent', 'dsh', 'raccoon', 'deveco',
-  'antigravity', 'phanthy', 'scnet', 'grok',
+  'antigravity', 'phanthy', 'scnet', 'grok', 'zhipu',
 ];
 const DISPLAY_NAMES = {
   zcode: 'ZCode (GLM)',
@@ -38,6 +38,7 @@ const DISPLAY_NAMES = {
   phanthy: 'PhanthyWork (Phanthy)',
   scnet: 'SCnet (超算互联网)',
   grok: 'Grok (xAI Build)',
+  zhipu: '智谱清言 (Zhipu)',
   team: 'Agent Team (路由)',
 };
 
@@ -79,6 +80,7 @@ const TIER_CHAINS = {
       { instanceId: 'workbuddy', model: 'hy4flash-free', risk: 'B' },
       { instanceId: 'doubao', model: 'seed-lite-7b', risk: 'B' },
       { instanceId: 'raccoon', model: 'sn-sensenova-6-8-flash-lite', risk: 'B' },
+      { instanceId: 'zhipu', model: 'GLM-5.3-Flash', risk: 'R', restricted: true },
       { instanceId: 'phanthy', model: 'Phai-A1', risk: 'R', restricted: true },
     ],
   },
@@ -773,6 +775,62 @@ function detectGrok() {
   return { exe, grokHome };
 }
 
+// ---- 智谱清言 (Zhipu / ChatGLM 桌面端：Electron 壳加载 agentmore.chatglm.cn，走 CDP UI 桥) ----
+function zhipuDirs() {
+  return driveDirsFor(['chatglm', '智谱清言', 'zhipu', 'qingyan'], {
+    extra: [
+      path.join(LOCALAPPDATA, 'Programs', '智谱清言'), path.join(LOCALAPPDATA, 'Programs', 'chatglm'),
+      path.join(LOCALAPPDATA, 'chatglm'), path.join(LOCALAPPDATA, '智谱清言'),
+      'C:\\Program Files\\智谱清言', 'C:\\Program Files\\chatglm',
+      'C:\\Program Files (x86)\\智谱清言', 'C:\\Program Files (x86)\\chatglm',
+    ],
+  });
+}
+function detectZhipu() {
+  const exeNames = ['智谱清言.exe', 'chatglm.exe', 'ChatGLM.exe'];
+  const candidates = [process.env.ZHIPU_APP_EXE].filter(Boolean);
+  for (const d of zhipuDirs()) {
+    for (const n of exeNames) candidates.push(path.join(d, n));
+  }
+  let exe = null;
+  for (const c of candidates) if (isFile(c)) { exe = c; break; }
+  if (!exe) {
+    // 兜底：任意盘深度 ≤2 直接搜可执行文件名
+    const hits = scanDrivesFor(/^(智谱清言|chatglm)\.exe$/i, { maxDepth: 2 }).filter((p) => isFile(p));
+    if (hits.length) exe = hits[0];
+  }
+  if (!exe) return null;
+  // 桌面端 userData：默认 %APPDATA%\ChatGLM（Electron app name=chatglm）；个别版本可能在 %APPDATA%\智谱清言
+  let userData = process.env.ZHIPU_USER_DATA || null;
+  if (!userData) {
+    for (const d of [path.join(APPDATA, 'ChatGLM'), path.join(APPDATA, 'chatglm'), path.join(APPDATA, '智谱清言')]) {
+      if (exists(d)) { userData = d; break; }
+    }
+    if (!userData) userData = path.join(APPDATA, 'ChatGLM');
+  }
+  return { exe, userData };
+}
+// 智谱清言登录态证据：桌面端 Cookies + 日志里出现过登录 token（不读取/不打印 token 内容）
+function zhipuLoginEvidence(userData) {
+  const cookies = path.join(userData, 'Network', 'Cookies');
+  const logFile = path.join(userData, 'logs', 'main.log');
+  let tokenSeen = false;
+  try {
+    if (isFile(logFile)) {
+      const st = fs.statSync(logFile);
+      const len = Math.min(st.size, 300 * 1024);
+      const fd = fs.openSync(logFile, 'r');
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, Math.max(0, st.size - len));
+      fs.closeSync(fd);
+      tokenSeen = /chatglm_refresh_token|\[login-sync\] token changed/.test(buf.toString('utf8'));
+    }
+  } catch {}
+  if (isFile(cookies) && tokenSeen) return { reused: true, evidence: `复用智谱清言桌面端已有登录态（${cookies}，日志有登录 token 记录）` };
+  if (isFile(cookies)) return { reused: false, evidence: '找到智谱清言桌面端数据（Cookies）但日志未见登录 token（可能未登录）' };
+  return { reused: false, evidence: '未找到智谱清言桌面端登录数据（%APPDATA%\\ChatGLM）' };
+}
+
 // ---------------- 登录态复用（优先复用本机已有登录态，复用不到才让用户登录） ----------------
 
 function readCacheStatus(id) {
@@ -956,6 +1014,13 @@ async function main() {
       addWarning('Grok：接入使用官方 `grok agent stdio` ACP；推理需能访问 auth.x.ai（外网代理可用）且 OAuth 登录未过期。过期时请通过 Login-Grok.cmd 或设置 HTTPS_PROXY 后重登。');
     }
   }
+  if (want('zhipu')) {
+    const zp = detectZhipu();
+    if (zp) {
+      detected.zhipu = zp;
+      addWarning('智谱清言：走桌面 UI 桥（bridges/zhipu-ui-acp.mjs，CDP 驱动官方桌面端，复用本机 C 端登录态；模型 GLM-5.3-Flash / GLM-5.3 / GLM-5.4）。属于 R 类受限客户端：只做纯前端任务委派，单账号、不并发、人工在场；桥接器会以 --remote-debugging-port=9333 启动桌面端——若智谱清言已由用户手动打开，请先完全退出再让桥接器启动。');
+    }
+  }
 
   // 3.5) 登录态复用检查：先看 T3 探测缓存（ready=已复用），再看本机已有凭据文件；都没有才标「需用户登录」
   const loginStatus = {};
@@ -979,6 +1044,11 @@ async function main() {
     let info;
     if (id === 'deveco') {
       info = { state: 'optional', evidence: '默认停用（enabled:false），需要时双击 Login-DevEco.cmd 登录华为 ID 并改 enabled=true' };
+    } else if (id === 'zhipu') {
+      const evd = zhipuLoginEvidence(detected.zhipu.userData);
+      if (cache && cache.status === 'ready') info = { state: 'reused', evidence: `T3 探测 status=ready（${evd.evidence}）` };
+      else if (evd.reused) info = { state: 'reused', evidence: evd.evidence + '（待 T3 启动确认）' };
+      else info = { state: 'need-login', evidence: evd.evidence };
     } else if (id === 'workbuddy' || id === 'workbuddyai') {
       const r = detected[id].reuse || { reused: false, evidence: '' };
       if (cache && cache.status === 'ready') info = { state: 'reused', evidence: `T3 探测 status=ready（${r.evidence || '已复用登录态'}）` };
@@ -1076,6 +1146,9 @@ async function main() {
     GROK_HOME: detected.grok ? toFwd(detected.grok.grokHome) : '',
     GROK_HOME_WIN: detected.grok ? toWin(detected.grok.grokHome) : '',
     SCNET_APP_EXE: detected.scnet && detected.scnet.exe ? toFwd(detected.scnet.exe) : '',
+    ZHIPU_APP_EXE_FWD: detected.zhipu ? toFwd(detected.zhipu.exe) : '',
+    ZHIPU_APP_EXE_WIN: detected.zhipu ? toWin(detected.zhipu.exe) : '',
+    ZHIPU_USER_DATA_FWD: detected.zhipu ? toFwd(detected.zhipu.userData) : toFwd(path.join(APPDATA, 'ChatGLM')),
   };
 
   // bridges & launchers
@@ -1094,6 +1167,7 @@ async function main() {
   if (detected.phanthy && detected.phanthy.python && detected.phanthy.appExe) writeRendered('phanthy-ui-acp.py', path.join(T3_DIR, 'bridges', 'phanthy-ui-acp.py'), vars);
   if (detected.scnet) writeRendered('scnet-acp.mjs', path.join(T3_DIR, 'bridges', 'scnet-acp.mjs'), vars);
   if (detected.grok) writeRendered('grok-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs'), vars);
+  if (detected.zhipu) writeRendered('zhipu-ui-acp.mjs', path.join(T3_DIR, 'bridges', 'zhipu-ui-acp.mjs'), vars);
   if (appExe || args.dryRun) writeRendered('launch-t3-clean.mjs', path.join(T3_DIR, 'tools', 'launch-t3-clean.mjs'), vars);
 
   // durable workflows (tiered-delivery / quick-task) + model tier helper
@@ -1134,6 +1208,7 @@ async function main() {
   if (detected.deveco) writeRendered('Login-DevEco.cmd.tpl', path.join(T3_DIR, 'Login-DevEco.cmd'), vars);
   if (detected.antigravity) writeRendered('Login-Antigravity.cmd.tpl', path.join(T3_DIR, 'Login-Antigravity.cmd'), vars);
   if (detected.grok) writeRendered('Login-Grok.cmd.tpl', path.join(T3_DIR, 'Login-Grok.cmd'), vars);
+  if (detected.zhipu) writeRendered('Login-Zhipu.cmd.tpl', path.join(T3_DIR, 'Login-Zhipu.cmd'), vars);
   writeRendered('Start-T3-Clean.cmd.tpl', path.join(T3_DIR, 'Start-T3-Clean.cmd'), vars);
 
   // 7) Build settings.json providerInstances
@@ -1163,6 +1238,7 @@ async function main() {
   }
   if (detected.scnet) entries.scnet = mkEntry('scnet', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'scnet-acp.mjs')]));
   if (detected.grok) entries.grok = mkEntry('grok', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs')]));
+  if (detected.zhipu) entries.zhipu = mkEntry('zhipu', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'zhipu-ui-acp.mjs')]));
   // Agent Team 路由 Provider（不依赖检测，始终接入；运行时按降级链解析可用 Provider）
   entries.team = mkEntry('team', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'team-router-acp.mjs')]));
 
@@ -1275,6 +1351,7 @@ async function main() {
     }
     if (detected.scnet) lines.push('- SCnet (超算互联网)：通过本地命名管道桥接「计算服务」客户端（客户端未运行时会自动拉起），下拉 31 个模型（SCNet-Max / GLM-5.4 / Kimi-K3.1-Pro 等）。推理需 SCnet 账户余额充足；0 余额会返回 402 Insufficient Balance，请在 SCnet 客户端充值或领额度。桥接会自动清理对应会话，不堆积测试记录。');
     if (detected.grok) lines.push('- Grok (xAI Build)：走官方 `grok agent stdio`，默认 grok-4.6（可选 grok-4.5），T3 显示为 ready。注意：推理需能访问 auth.x.ai（外网代理有效）且 OAuth 未过期；若长时间无响应或鉴权失败，先保证代理可用再运行 Login-Grok.cmd 登录，或在包装器中设置 GROK_PROXY_URL 环境变量。');
+    if (detected.zhipu) lines.push('- 智谱清言 (Zhipu)：走桌面 UI 桥 bridges/zhipu-ui-acp.mjs（CDP 驱动官方桌面端 agentmore.chatglm.cn，复用本机 C 端登录态；模型 GLM-5.3-Flash / GLM-5.3 / GLM-5.4）。桥接器会自动以 --remote-debugging-port=9333 启动桌面端；若你已手动打开智谱清言（无调试端口），请先从托盘完全退出再使用。未登录时双击 Login-Zhipu.cmd 打开桌面端登录后重试。属于 R 类受限客户端：只做纯前端任务委派，单账号、不并发、人工在场。');
     lines.push('');
     lines.push('三、命令行并行 / 冒烟测试（需要 T3 桌面端已运行）');
     lines.push('------------------------------------------------------------');
@@ -1287,7 +1364,7 @@ async function main() {
     lines.push('------------------------------------------------------------');
     lines.push('  - 定义文件：' + path.join(T3_HOME, 'workflows', 'tiered-delivery.ts') + '、quick-task.ts（T3 启动/热加载时注册）');
     lines.push('  - 助手脚本：node ' + path.join(T3_DIR, 'tools', 't3-model-tier.mjs') + ' show|plan|resolve|use|compact|workflow');
-    lines.push('  - 模型选择器直选路由：Provider「Agent Team (路由)」(id: team) 提供 6 个模型——team（全流程 S 规划→M 执行→S 复核→L 汇总）、S、M、L（单档路由，按降级链自动解析本机可用 Provider）、L-restricted（L 档末尾允许 phanthy 兜底）、phanthy（显式走 PhanthyWork 桌面 UI 桥，R 类仅纯前端）；在 T3 新建线程的模型选择器里直接选即可。team 全流程默认不含受限项，可设环境变量 TEAM_ROUTER_ALLOW_RESTRICTED=1 允许 phanthy 兜底。');
+    lines.push('  - 模型选择器直选路由：Provider「Agent Team (路由)」(id: team) 提供 7 个模型——team（全流程 S 规划→M 执行→S 复核→L 汇总）、S、M、L（单档路由，按降级链自动解析本机可用 Provider）、L-restricted（L 档末尾允许 R 类 zhipu/phanthy 兜底）、phanthy（显式走 PhanthyWork 桌面 UI 桥，R 类仅纯前端）、zhipu（显式走智谱清言桌面 UI 桥，R 类仅纯前端）；在 T3 新建线程的模型选择器里直接选即可。team 全流程默认不含受限项，可设环境变量 TEAM_ROUTER_ALLOW_RESTRICTED=1 允许 R 类兜底。');
     lines.push('  - 默认/兜底/文本生成模型由「缺省层级链」按本机实际可用的 Provider 自动填入 settings.json（见第八节）；已配置但本机缺失的会自动换下一个。');
     lines.push('  - 建议 settings.json 全局键（缺省时自动补）：');
     lines.push('      "defaultModelSelection": { "instanceId": "<M 档链首选>", "model": "<对应 model>" }');
@@ -1310,13 +1387,13 @@ async function main() {
     lines.push('  1) 委派前必须问用户：每个任务由哪台电脑作为主控机？（本机 / 已 link 的远端环境，见 t3 environment list）');
     lines.push('  2) 主控机是远端时先确认 status=reachable；不可达先让用户启动远端 T3（桌面端或 t3 serve --tailscale-serve --tailscale-serve-port 10443）。');
     lines.push('  3) 任务搭建：建项目/线程/工作流 → 指定环境（远端在 T3 界面切换环境；project 填远端路径）→ 分支 → 验证 → 清场。');
-    lines.push('  3.5) 远端直选 Agent Team 路由：每台电脑（含远端执行机）部署后模型选择器里都有「Agent Team (路由)」(provider id: team)。主控机在 T3 界面把环境切到远端 → 新建线程 → 模型选择器选 Agent Team (路由) → 模型选 team（全流程 S→M→S→L）、S/M/L（单档）、L-restricted（允许 phanthy 兜底）或 phanthy（显式 R 类纯前端），路由会在远端本机解析它的降级链并执行，输出落在该远端线程里。');
+    lines.push('  3.5) 远端直选 Agent Team 路由：每台电脑（含远端执行机）部署后模型选择器里都有「Agent Team (路由)」(provider id: team)。主控机在 T3 界面把环境切到远端 → 新建线程 → 模型选择器选 Agent Team (路由) → 模型选 team（全流程 S→M→S→L）、S/M/L（单档）、L-restricted（允许 R 类 zhipu/phanthy 兜底）、phanthy / zhipu（显式 R 类纯前端），路由会在远端本机解析它的降级链并执行，输出落在该远端线程里。');
     lines.push('  4) 远端成果走 Git 分支 push，本机（或指定合并点）review 合并，不跨机直改别人目录。');
     lines.push('');
     lines.push('七、风控与委派边界（严格受限客户端只做纯前端任务委派）');
     lines.push('------------------------------------------------------------');
     lines.push('  - 官方直连通道（单账号、官方 CLI/API）：可常规委派（规划/编码/测试/长任务）。');
-    lines.push('  - 严格受限客户端（PhanthyWork 桌面 UI 桥，以及平台侧风控严格的 C 端账号）：只做纯前端任务委派——仅经界面输入框 + 工作区识别派任务、读回复；不改配置/数据库/内部接口，不并发、不多开、不批量、不高频，单账号固定，人工在场，出现风控/验证码提示立即停止。');
+    lines.push('  - 严格受限客户端（PhanthyWork / 智谱清言 等桌面 UI 桥，以及平台侧风控严格的 C 端账号）：只做纯前端任务委派——仅经界面输入框 + 工作区识别派任务、读回复；不改配置/数据库/内部接口，不并发、不多开、不批量、不高频，单账号固定，人工在场，出现风控/验证码提示立即停止。');
     lines.push('  - 第三方中转（自定义 ANTHROPIC_BASE_URL 等）：不当作官方通道，注意 key 失效与数据合规；claudeAgent 已退出队伍（没有 opus 第三方中转）。');
     lines.push('  - 铁律：一平台一账号；不批量注册；不逆向签名；不把同一账号分给多机并发；额度优先官方 API Key/订阅。');
     lines.push('');
@@ -1340,7 +1417,7 @@ async function main() {
     lines.push('  规则：');
     lines.push('    1) 档位解析只选「已接入且启用 + 缓存状态 ready + 模型列表含该 slug」的 Provider；T3 未启动无缓存时按已接入判定。');
     lines.push('    2) 受限客户端（B/R）排在官方通道之后：本机有 A 类官方通道时，S/M 档不会自动落到 B 类；B/R 仅作兜底且只做纯前端任务委派。');
-    lines.push('    3) 缺 PhanthyWork：不做纯前端 UI 委派（该能力跳过），其余流程不受影响；缺 grok / scnet / raccoon / antigravity / deveco 只少一个通道，团队照常。');
+    lines.push('    3) 缺 PhanthyWork / 智谱清言：不做纯前端 UI 委派（该能力跳过），其余流程不受影响；缺 grok / scnet / raccoon / antigravity / deveco 只少一个通道，团队照常。');
     lines.push('    4) 只剩一个 Agent：S/M/L 三档全部落到它，用它的可用模型挑最强/最省；若只剩受限客户端，则只接纯前端任务，编码/测试类任务改人工或补接官方通道。');
     lines.push('    5) 某 Provider 临时不可用（key 过期 / 未登录 / 402 余额不足）：解析器会跳过它；已开的线程可在 T3 里用 t3-model-tier.mjs use 切到解析后的可用模型继续。');
     lines.push('');
@@ -1387,7 +1464,7 @@ async function main() {
   }
   {
     const tc = readCacheStatus('team');
-    log(`  team router  ${tc ? tc.status : '未探测（启动 T3 后自动生成 caches/team.json）'}  [模型选择器: Agent Team (路由) → team / S / M / L / L-restricted / phanthy]`);
+    log(`  team router  ${tc ? tc.status : '未探测（启动 T3 后自动生成 caches/team.json）'}  [模型选择器: Agent Team (路由) → team / S / M / L / L-restricted / phanthy / zhipu]`);
   }
   {
     const reused = ALL_PROVIDERS.filter((id) => summary.providers[id] && summary.providers[id].login && summary.providers[id].login.state === 'reused');

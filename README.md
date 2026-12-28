@@ -2,7 +2,7 @@
 
 **把本机已安装的多个 AI Agent 一键接入 [T3 Code](https://github.com/pingdotgg/t3code)，组成可并行、可委派、可跨机协作的多 Agent 团队。** 本仓库同时是一个 **WorkBuddy Skill**（根目录含 `SKILL.md`），克隆到 `%USERPROFILE%\.workbuddy-ai\skills\t3-agent-team-deploy` 后即可被 WorkBuddy 及其他 Agent 按技能名调用。
 
-`Windows 10/11 x64` · `Node.js >= 20` · `12 个 Provider` · `全固定盘自动检测` · `缺省降级链` · `多机协作`
+`Windows 10/11 x64` · `Node.js >= 20` · `13 个 Provider` · `全固定盘自动检测` · `缺省降级链` · `多机协作`
 
 ---
 
@@ -10,11 +10,11 @@
 
 | # | 能力 | 说明 |
 |---|---|---|
-| 1 | **一键接入 12 个 Agent** | 自动检测本机安装的 Agent 桌面端/CLI，渲染桥接器与启动器，合并写入 T3 `settings.json` 的 `providerInstances`，并生成各 `Login-*.cmd` 与 `Start-T3-Clean.cmd`；**登录态优先自动复用本机已有登录**（T3 缓存 `ready` 或本机凭据；WorkBuddy 自动复制 auth `.info`），复用不到才标「需用户登录」 |
+| 1 | **一键接入 13 个 Agent** | 自动检测本机安装的 Agent 桌面端/CLI，渲染桥接器与启动器，合并写入 T3 `settings.json` 的 `providerInstances`，并生成各 `Login-*.cmd` 与 `Start-T3-Clean.cmd`；**登录态优先自动复用本机已有登录**（T3 缓存 `ready` 或本机凭据；WorkBuddy 自动复制 auth `.info`），复用不到才标「需用户登录」 |
 | 2 | **全固定盘检测** | 枚举所有盘符（C..Z），按应用目录名扫描（含 `<盘>:\Program Files\<应用>`），装在 F/G/H 等任意盘都能识别；不传 `--t3-dir` 时还会自动寻找 `T3Code` 目录 |
 | 3 | **缺省 Agent 降级链** | S/M/L 三档各有一条候选链，缺谁自动换下一个（官方直连优先 → 受限客户端兜底 → 第三方中转按缓存跳过）；部署时按本机可用 Provider 自动回填默认/兜底/文本生成模型 |
 | 4 | **模型分级 durable workflows** | 写入 `home/workflows/tiered-delivery.ts`（S 规划 → M 执行 → S 复核 → L 汇总）与 `quick-task.ts`（L 档单步），配 `tools/t3-model-tier.mjs` 做档位解析、线程切档、上下文压缩 |
-| 4.5 | **模型选择器直选 Agent Team（本机 + 远端执行机）** | 自动接入路由 Provider `team`（`bridges/team-router-acp.mjs`）：在 T3 模型选择器里直接选 `team`（全流程 S→M→S→L）、`S`/`M`/`L`（单档自动降级路由）、`L-restricted`（L 档允许 phanthy 兜底）、`phanthy`（显式 R 类纯前端 UI 桥）；`TEAM_ROUTER_ALLOW_RESTRICTED=1` 可让全流程也允许 phanthy 兜底。每台电脑（含远端执行机）部署后都有 |
+| 4.5 | **模型选择器直选 Agent Team（本机 + 远端执行机）** | 自动接入路由 Provider `team`（`bridges/team-router-acp.mjs`）：在 T3 模型选择器里直接选 `team`（全流程 S→M→S→L）、`S`/`M`/`L`（单档自动降级路由）、`L-restricted`（L 档允许 R 类 `zhipu`/`phanthy` 兜底）、`phanthy` / `zhipu`（显式 R 类纯前端 UI 桥）；`TEAM_ROUTER_ALLOW_RESTRICTED=1` 可让全流程也允许 R 类兜底。每台电脑（含远端执行机）部署后都有 |
 | 5 | **多机协作** | 基于 Tailscale + `t3 environment link`：列出远端环境、按主控机搭建任务、远端成果走 Git 分支回流；技能内置「搭任务前先确认主控机」硬性流程 |
 | 6 | **风控与委派边界** | 区分 A 官方直连 / B 受限客户端 / C 第三方中转 / R 桌面 UI 桥；受限客户端只做纯前端任务委派（不并发、不多开、不批量、不高频、单账号、人工在场） |
 
@@ -34,6 +34,7 @@
 | `raccoon` | 商汤小浣熊 | 包装官方 `box-agent-acp.exe` | 复用 `.box-agent` 登录态 | B 纯前端 |
 | `grok` | Grok (xAI Build) | 原生 `grok agent stdio` | `Login-Grok.cmd`；需代理通 `auth.x.ai` 且 OAuth 未过期 | B 纯前端 |
 | `phanthy` | PhanthyWork | **桌面 UI 桥** `phanthy-ui-acp.py`（Python + uiautomation：选工作区 → 输入框 → 运行 → 读回复）；无 Python 时回退 CLI | 复用桌面账号并保持桌面端运行；免费档 CLI 会 402 | R 纯前端（严格） |
+| `zhipu` | 智谱清言 (Zhipu) | **桌面 UI 桥** `zhipu-ui-acp.mjs`（Node 22 + CDP：`--remote-debugging-port=9333` 启动官方桌面端 → 新建/打开对话 → 选模型 → 输入框发送 → 读 markdown 回复流式回传；跨进程文件锁串行） | 复用本机 C 端登录态（`%APPDATA%\ChatGLM` Cookies + 日志 token）；`Login-Zhipu.cmd` 可打开桌面端登录；模型 GLM-5.3-Flash / GLM-5.3 / GLM-5.4 | R 纯前端（严格） |
 
 > 委派边界：**A 官方直连**可常规委派（规划/编码/测试/长任务/并行）；**B/R 受限客户端**只做纯前端任务委派。`claudeAgent` 已退出队伍（没有 opus 的第三方中转）；**magpie 网关模型只在 `zcode` 内考虑**（`zcode-default` 背后走 magpie，不单列 Provider）。
 
@@ -62,7 +63,7 @@ node "<解压目录>\scripts\deploy.mjs" --install-missing --launch --verify
 | `--no-verify` / `--smoke-test` | 跳过状态校验 / 追加真实 T3 线程冒烟测试（自动清理测试项目） |
 | `--no-set-env` / `--json` | 不设置 `T3CODE_HOME` / 输出机器可读摘要 |
 
-环境变量覆盖（优先于自动检测）：`PHANTHY_ACP_EXE`、`PHANTHY_EXE`、`GROK_ACP_EXE`、`SCNET_APP_EXE`、`ANTIGRAVITY_ACP_EXE`、`T3_PYTHON`。
+环境变量覆盖（优先于自动检测）：`PHANTHY_ACP_EXE`、`PHANTHY_EXE`、`GROK_ACP_EXE`、`SCNET_APP_EXE`、`ANTIGRAVITY_ACP_EXE`、`ZHIPU_APP_EXE`、`ZHIPU_USER_DATA`、`T3_PYTHON`。
 
 ## 缺省 Agent 降级链（缺谁换谁）
 
@@ -70,11 +71,11 @@ node "<解压目录>\scripts\deploy.mjs" --install-missing --launch --verify
 |---|---|---|
 | S | 规划、复杂推理、复核 | `teleagent/chat-flagship`(A) → `scnet/GLM-5.4`(A) → `zcode/zcode-default`(A) → `workbuddyai/gpt-6.3-astra`(B) → `doubao/person-glm-5-4`(B) → `workbuddy/glm-5.4`(B) → `raccoon/sn-sensenova-6-9-flash`(B) |
 | M | 执行、日常编码 | `teleagent/chat-pro`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `zcode/zcode-default`(A) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) |
-| L | 简单问题、文本生成、压缩上下文 | `teleagent/chat-nano`(A) → `scnet/GLM-5.3-Flash`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `phanthy/Phai-A1`(R，仅 `--allow-restricted`) |
+| L | 简单问题、文本生成、压缩上下文 | `teleagent/chat-nano`(A) → `scnet/GLM-5.3-Flash`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `zhipu/GLM-5.3-Flash`(R，仅 `--allow-restricted`) → `phanthy/Phai-A1`(R，仅 `--allow-restricted`) |
 
 - **可用判定**：`settings.json` 已接入且启用 + `caches/<id>.json` 状态 `ready`（T3 未启动无缓存时仅按已接入判定）+ 模型列表含该 slug；内置 `codex` 必须有 `ready` 缓存才算可用；`claudeAgent` 已退役，永不参与分档。
 - **解析命令**：`node <T3_DIR>/tools/t3-model-tier.mjs show | plan | resolve <S|M|L>`；`use <档> <threadId>` 切档；`compact <threadId>` 压缩前切 L 档；`workflow tiered-delivery|quick-task "<project>" "<task>"` 自动带入解析后的模型。
-- **缺失安排**：缺 `doubao` → M/L 档由 `teleagent → scnet → zcode` 兜住；缺 `teleagent` → `scnet → zcode → 受限客户端`；缺 `phanthy` → 不做纯前端 UI 委派；只剩受限客户端 → 只接纯前端任务，编码/测试改人工或补接官方通道。
+- **缺失安排**：缺 `doubao` → M/L 档由 `teleagent → scnet → zcode` 兜住；缺 `teleagent` → `scnet → zcode → 受限客户端`；缺 `phanthy` / `zhipu` → 不做纯前端 UI 委派；只剩受限客户端 → 只接纯前端任务，编码/测试改人工或补接官方通道。
 
 ## 部署产物
 
@@ -82,7 +83,7 @@ node "<解压目录>\scripts\deploy.mjs" --install-missing --launch --verify
 T3_DIR/
 ├── app/ runtime/node.exe bin/t3.cmd      T3 桌面端、统一 Node 运行时、T3 CLI
 ├── home/                                  T3CODE_HOME（settings.json、caches、workflows/）
-├── bridges/                               zcode / teleagent / scnet 桥，phanthy-ui-acp.py，登录助手
+├── bridges/                               zcode / teleagent / scnet / team-router 桥，phanthy-ui-acp.py，zhipu-ui-acp.mjs，登录助手
 ├── providers/                             各启动器、CodeBuddy 二进制、TeleAgent 内核、隔离 profiles
 ├── tools/                                 launch-t3-clean.mjs、t3-model-tier.mjs
 ├── Login-*.cmd / Start-T3-Clean.cmd       登录与干净启动脚本
@@ -107,7 +108,7 @@ node E:\T3Code\tools\t3-model-tier.mjs workflow tiered-delivery "D:\your-repo" "
 
 部署与使用都遵循「**先复用本机已有登录态，复用不到再让用户登录**」：
 
-- 判定：`home/caches/<id>.json` 的 `status: "ready"` → 已复用；`warning/unauthenticated/error` → 需处理（会说明原因）；无缓存则查本机凭据文件（ZCode 桌面数据、`%LOCALAPPDATA%\doubao_cli\doubao-cli-pc-login`、`~/.dsh/.credentials.yaml`、`~/.box-agent/config/auth.json`、`~/.grok/auth.json`、`~/.sclaw/agent/auth.json`、`~/.phanthy-code/.credentials.json`、`~/.gemini/antigravity`、TeleAgent 本机账号等）。
+- 判定：`home/caches/<id>.json` 的 `status: "ready"` → 已复用；`warning/unauthenticated/error` → 需处理（会说明原因）；无缓存则查本机凭据文件（ZCode 桌面数据、`%LOCALAPPDATA%\doubao_cli\doubao-cli-pc-login`、`~/.dsh/.credentials.yaml`、`~/.box-agent/config/auth.json`、`~/.grok/auth.json`、`~/.sclaw/agent/auth.json`、`~/.phanthy-code/.credentials.json`、`~/.gemini/antigravity`、`%APPDATA%\ChatGLM\Network\Cookies` + 日志 token、TeleAgent 本机账号等）。
 - WorkBuddy 国内版/国际版：隔离 profile 无登录态时，自动从 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\` 或 `~/.workbuddy-ai/auth/` 复制 `workbuddy-desktop(-ai).info`，免重登。
 - Agent 行为约定：`login reused` 的 Provider 不再打扰用户；只有 `need login` 的才说明「哪一项 + 为什么复用不到 + 双击哪个 `Login-*.cmd`」，不替用户扫码/填账号。
 
@@ -125,5 +126,5 @@ node E:\T3Code\tools\t3-model-tier.mjs workflow tiered-delivery "D:\your-repo" "
 - 仓库不包含任何账号令牌/密钥；所有登录态均在目标机器本地复用或由用户扫码/登录生成。
 - Provider 返回 403 / `user disabled` / `suspended`（如小浣熊 `COMMON_USER_DISABLED`、DevEco 华为号封停、DeepSeek 环境变量 Key 失效）属账号级限制，请在对应桌面版换号重登或申诉。
 - Antigravity / Grok 需可用外网代理才能登录和推理（支持 `AGY_PROXY_URL` / `GROK_PROXY_URL` 或系统代理，切勿写死过期端口）。
-- Phanthy 免费套餐禁止 CLI 调用（`missing_or_expired_plan`），走桌面 UI 桥；SCnet 走本机命名管道但推理按钱包余额计费（0 余额返回 402）。
+- Phanthy 免费套餐禁止 CLI 调用（`missing_or_expired_plan`），走桌面 UI 桥；SCnet 走本机命名管道但推理按钱包余额计费（0 余额返回 402）；智谱清言走 CDP 桌面 UI 桥（R 类）：桥接器会以 `--remote-debugging-port=9333` 启动桌面端，若你手动开着它请先完全退出。
 - 测试项目/线程请用 `t3 project remove <id> --force` 清理，避免污染用户自己的项目。

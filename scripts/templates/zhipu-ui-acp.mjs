@@ -1,0 +1,674 @@
+#!/usr/bin/env node
+// 智谱清言桌面端 <-> ACP v1 stdio bridge for T3 Code (CDP / Chromium DevTools Protocol)
+// 原理：智谱清言桌面端是 Electron 壳，页面为 https://agentmore.chatglm.cn/（C 端账号登录态）。
+// 桥接器以 --remote-debugging-port 启动（或附着到已开的）官方桌面端，通过 CDP 驱动界面：
+//   1. 新建/打开对话（URL /chat/general/<id> 即会话 id，用于同一 ACP 会话续聊）
+//   2. 按需切换模型（GLM-5.4 / GLM-5.3 / GLM-5.3-Flash）
+//   3. 在输入框填入提示词并点发送
+//   4. 轮询最后一条 assistant 消息的 markdown 文本，增量流式回传，直到发送键不再是「停止」
+// 属于 R 类（桌面 UI 桥）：只经界面输入框派任务、读回复；不改配置/不调内部接口；单账号、不并发、人工在场。
+// 同一时间只允许一个任务（跨进程文件锁 + 进程内队列），因为桌面端只有一个窗口。
+//
+// ACP methods: initialize, session/new, session/set_model, session/set_config_option,
+//              session/prompt, session/cancel, session/close, session/delete.
+// Stdout 只写 ACP JSON-RPC；诊断信息一律写 stderr。
+
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+
+const ZHIPU_APP_EXE = process.env.ZHIPU_APP_EXE || '{{ZHIPU_APP_EXE_FWD}}';
+const ZHIPU_USER_DATA = process.env.ZHIPU_USER_DATA || '{{ZHIPU_USER_DATA_FWD}}';
+const CDP_PORT = Number(process.env.ZHIPU_CDP_PORT || 9333);
+const CDP_HOST = '127.0.0.1';
+const HOME_URL = 'https://agentmore.chatglm.cn/';
+const PROMPT_TIMEOUT_MS = Number(process.env.ZHIPU_STAGE_TIMEOUT_MS || 30 * 60 * 1000);
+const APP_WAIT_MS = Number(process.env.ZHIPU_APP_WAIT_MS || 40000);
+const LOCK_PATH = path.join(ZHIPU_USER_DATA || process.cwd(), '.t3-zhipu-bridge.lock');
+const LOCK_STALE_MS = 10 * 60 * 1000;
+const LOCK_WAIT_MS = Number(process.env.ZHIPU_LOCK_WAIT_MS || 15 * 60 * 1000);
+
+const MODELS = [
+  { modelId: 'GLM-5.3-Flash', name: 'GLM-5.3-Flash (快速/低耗)', description: '智谱清言默认模型，速度快、额度省（L 档推荐）' },
+  { modelId: 'GLM-5.3', name: 'GLM-5.3 (标准)', description: '智谱清言 GLM-5.3' },
+  { modelId: 'GLM-5.4', name: 'GLM-5.4 (最强)', description: '智谱清言 GLM-5.4（NEW）' },
+];
+const MODEL_IDS = new Set(MODELS.map((m) => m.modelId));
+const DEFAULT_MODEL = 'GLM-5.3-Flash';
+
+function logErr(...args) {
+  try { process.stderr.write('[zhipu-ui-acp] ' + args.map(String).join(' ') + '\n'); } catch {}
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------------- ACP plumbing ----------------
+function writeMsg(obj) {
+  try { process.stdout.write(JSON.stringify(obj) + '\n'); } catch {}
+}
+function reply(id, result) { writeMsg({ jsonrpc: '2.0', id, result }); }
+function replyError(id, code, message) { writeMsg({ jsonrpc: '2.0', id, error: { code, message } }); }
+function notifySessionUpdate(sessionId, update) {
+  writeMsg({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } });
+}
+function sendTextChunk(sessionId, text) {
+  if (!text) return;
+  notifySessionUpdate(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+}
+function extractPromptText(prompt) {
+  if (!Array.isArray(prompt)) return String(prompt ?? '');
+  const parts = [];
+  for (const block of prompt) {
+    if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text);
+    else if (block?.type === 'resource' && block.resource?.text) parts.push(block.resource.text);
+  }
+  return parts.join('\n\n').trim();
+}
+
+// ---------------- HTTP / CDP helpers ----------------
+function httpGetJson(url, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    try {
+      const req = http.get(url, (res) => {
+        let s = '';
+        res.setEncoding('utf8');
+        res.on('data', (d) => { s += d; });
+        res.on('end', () => { try { finish(JSON.parse(s)); } catch { finish(null); } });
+      });
+      req.setTimeout(timeoutMs, () => { try { req.destroy(); } catch {} finish(null); });
+      req.on('error', () => finish(null));
+    } catch { finish(null); }
+  });
+}
+
+async function cdpAlive() {
+  const v = await httpGetJson(`http://${CDP_HOST}:${CDP_PORT}/json/version`, 1500);
+  return Boolean(v && v.Browser);
+}
+
+async function findAgentTarget() {
+  const list = await httpGetJson(`http://${CDP_HOST}:${CDP_PORT}/json/list`, 3000);
+  if (!Array.isArray(list)) return null;
+  return list.find((t) => t && t.type === 'page' && typeof t.url === 'string' && t.url.includes('agentmore.chatglm.cn')) || null;
+}
+
+function cleanLaunchEnv() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) {
+    if (/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|CODEBUDDY_|VSCODE_|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy)$/i.test(k)) delete env[k];
+  }
+  return env;
+}
+
+function isExeFile(p) {
+  try { return Boolean(p) && fs.statSync(p).isFile(); } catch { return false; }
+}
+
+// 确保桌面端以调试端口运行
+async function ensureApp() {
+  if (await cdpAlive()) return;
+  if (!isExeFile(ZHIPU_APP_EXE)) {
+    throw new Error(`未找到智谱清言桌面端：${ZHIPU_APP_EXE || '(未配置 ZHIPU_APP_EXE)'}。请先安装/重新部署（deploy.mjs 会自动检测），或用环境变量 ZHIPU_APP_EXE 指定 智谱清言.exe`);
+  }
+  logErr(`launching 智谱清言 with --remote-debugging-port=${CDP_PORT} ...`);
+  try {
+    const child = spawn(ZHIPU_APP_EXE, [`--remote-debugging-port=${CDP_PORT}`], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+      env: cleanLaunchEnv(),
+    });
+    child.unref();
+  } catch (e) {
+    logErr('spawn failed:', e?.message || String(e));
+  }
+  const deadline = Date.now() + APP_WAIT_MS;
+  while (Date.now() < deadline) {
+    await sleep(1200);
+    if (await cdpAlive()) return;
+  }
+  throw new Error(
+    `无法连接智谱清言调试端口（${CDP_HOST}:${CDP_PORT}）。` +
+    `若智谱清言已在运行（普通方式启动），请先在托盘完全退出它，然后重试——桥接器会自动以调试端口重新启动桌面端。`
+  );
+}
+
+class CdpClient {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.ws = null;
+    this.nextId = 0;
+    this.pending = new Map();
+    this.closed = false;
+  }
+  async connect() {
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const ws = new WebSocket(this.wsUrl);
+      this.ws = ws;
+      const timer = setTimeout(() => {
+        if (!settled) { settled = true; try { ws.close(); } catch {} reject(new Error('CDP 连接超时')); }
+      }, 10000);
+      ws.onopen = () => { if (!settled) { settled = true; clearTimeout(timer); resolve(); } };
+      ws.onerror = () => { if (!settled) { settled = true; clearTimeout(timer); reject(new Error('CDP 连接失败')); } };
+      ws.onclose = () => {
+        this.closed = true;
+        for (const p of this.pending.values()) p.reject(new Error('CDP 连接已断开'));
+        this.pending.clear();
+      };
+      ws.onmessage = (ev) => {
+        let m;
+        try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data)); } catch { return; }
+        if (m.id !== undefined && this.pending.has(m.id)) {
+          const p = this.pending.get(m.id);
+          this.pending.delete(m.id);
+          if (m.error) p.reject(new Error(m.error.message || JSON.stringify(m.error)));
+          else p.resolve(m.result);
+        }
+      };
+    });
+  }
+  send(method, params = {}, timeoutMs = 20000) {
+    return new Promise((resolve, reject) => {
+      if (!this.ws || this.closed) { reject(new Error('CDP 未连接')); return; }
+      const id = ++this.nextId;
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`CDP ${method} 超时`)); }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+      try { this.ws.send(JSON.stringify({ id, method, params })); }
+      catch (e) { clearTimeout(timer); this.pending.delete(id); reject(e); }
+    });
+  }
+  async evalJs(expression, timeoutMs = 20000) {
+    const r = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, timeoutMs);
+    if (r && r.exceptionDetails) {
+      const d = r.exceptionDetails;
+      throw new Error('页面脚本异常: ' + (d.exception?.description || d.text || JSON.stringify(d)).slice(0, 300));
+    }
+    return r && r.result ? r.result.value : undefined;
+  }
+  close() { try { if (this.ws) this.ws.close(); } catch {} this.closed = true; }
+}
+
+let cdpClient = null;
+async function ensureConnected() {
+  if (cdpClient && !cdpClient.closed && cdpClient.ws && cdpClient.ws.readyState === 1) return cdpClient;
+  await ensureApp();
+  let target = null;
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    target = await findAgentTarget();
+    if (target && target.webSocketDebuggerUrl) break;
+    await sleep(800);
+  }
+  if (!target) throw new Error('智谱清言页面未就绪（未找到 agentmore.chatglm.cn 页面），请确认桌面端已打开。');
+  const c = new CdpClient(target.webSocketDebuggerUrl);
+  await c.connect();
+  cdpClient = c;
+  const readyDeadline = Date.now() + 25000;
+  while (Date.now() < readyDeadline) {
+    try {
+      const ok = await c.evalJs(`document.readyState === 'complete' && !!document.querySelector('textarea.el-textarea__inner')`);
+      if (ok) return c;
+    } catch {}
+    await sleep(600);
+  }
+  let hasTa = false;
+  try { hasTa = await c.evalJs(`!!document.querySelector('textarea.el-textarea__inner')`); } catch {}
+  if (!hasTa) {
+    c.close();
+    cdpClient = null;
+    throw new Error('智谱清言未登录或页面异常：请先打开智谱清言桌面端并完成登录（本机已登录的账号会自动沿用），然后重试。');
+  }
+  return c;
+}
+
+// 每次操作前确保连接可用（页面跳转/重载后 WS 可能断开，自动重连一次）
+async function ev(expr, timeoutMs) {
+  let c = await ensureConnected();
+  try {
+    return await c.evalJs(expr, timeoutMs);
+  } catch (e) {
+    const m = String(e?.message || e);
+    if (/CDP 未连接|连接已断开/.test(m)) {
+      cdpClient = null;
+      c = await ensureConnected();
+      return c.evalJs(expr, timeoutMs);
+    }
+    throw e;
+  }
+}
+
+// ---------------- Page scripts (evaluated inside the renderer) ----------------
+const JS = {
+  state: `(() => {
+    const ta = document.querySelector('textarea.el-textarea__inner');
+    const send = document.querySelector('.send-button');
+    const modelBtn = document.querySelector('.think-mode-button');
+    const items = [...document.querySelectorAll('.assistant-message-item')];
+    const last = items[items.length - 1];
+    let lastText = '';
+    if (last) {
+      // 只取「答案」块：排除思考过程块（.part-bubble-container.is-full-width / task-process-* / 带 think 的容器）
+      const mds = [...last.querySelectorAll('.markdown-body')].filter((m) => !m.closest('.is-full-width, [class*=task-process], [class*=think], [class*=reason]'));
+      lastText = mds.length ? mds.map((e) => e.innerText || '').join('\\n') : '';
+    }
+    const convId = (location.pathname.match(/\\/chat\\/general\\/([0-9a-fA-F]+)/) || [])[1] || '';
+    return {
+      url: location.href,
+      path: location.pathname,
+      ready: document.readyState,
+      hasTextarea: !!ta,
+      rows: document.querySelectorAll('.chat-list__message-row').length,
+      assistantCount: items.length,
+      generating: !!(send && String(send.className).includes('--stop')),
+      sendDisabled: !!(send && String(send.className).includes('--disabled')),
+      sendExists: !!send,
+      modelText: modelBtn ? String(modelBtn.innerText || '').replace(/\\n/g, ' ') : '',
+      convId,
+      lastText,
+    };
+  })()`,
+
+  closePopups: `(() => {
+    let n = 0;
+    try { const b = document.querySelector('.login-reward-card__close'); if (b) { b.click(); n++; } } catch {}
+    try { const b = document.querySelector('.el-dialog__headerbtn'); if (b && (b.offsetWidth || b.offsetHeight)) { b.click(); n++; } } catch {}
+    return n;
+  })()`,
+
+  ensureChatMode: `(() => {
+    const act = document.querySelector('.mode-switch__item--active');
+    if (!act) return 'no-switch';
+    if (String(act.innerText || '').trim() === '对话') return 'already';
+    const items = [...document.querySelectorAll('.mode-switch__item')];
+    const dlg = items.find((x) => String(x.innerText || '').trim() === '对话');
+    if (dlg) { dlg.click(); return 'clicked'; }
+    return 'not-found';
+  })()`,
+
+  newConversation: `(() => {
+    const b = [...document.querySelectorAll('button')].find((x) => x.getAttribute('aria-label') === '新对话' && (x.offsetWidth || x.offsetHeight));
+    if (b) { b.click(); return 'clicked'; }
+    location.href = '${HOME_URL}';
+    return 'navigated';
+  })()`,
+
+  modelOpen: (want) => `(() => {
+    const btn = document.querySelector('.think-mode-button');
+    if (!btn) return { ok: false, reason: 'no-model-button' };
+    if (String(btn.innerText || '').includes(${JSON.stringify(want)})) return { ok: true, changed: false };
+    btn.click();
+    return { ok: true, changed: true };
+  })()`,
+
+  modelPick: (want) => `(() => {
+    const rows = [...document.querySelectorAll('.sender-think-menu__row--model')];
+    const hit = rows.find((r) => { const s = r.querySelector('strong'); return s && String(s.textContent || '').trim() === ${JSON.stringify(want)}; });
+    if (!hit) return { ok: false, found: rows.map((r) => { const s = r.querySelector('strong'); return s ? String(s.textContent || '').trim() : ''; }) };
+    hit.click();
+    return { ok: true };
+  })()`,
+
+  setPrompt: (text) => `(() => {
+    const ta = document.querySelector('textarea.el-textarea__inner');
+    if (!ta) return { ok: false, error: 'no-textarea' };
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(ta, ${JSON.stringify(text)});
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    return { ok: true, len: ta.value.length };
+  })()`,
+
+  clickSend: `(() => {
+    const b = document.querySelector('.send-button');
+    if (!b) return 'no-send-button';
+    if (String(b.className).includes('--disabled')) return 'disabled';
+    b.click();
+    return 'clicked';
+  })()`,
+
+  clickStop: `(() => {
+    const b = document.querySelector('.send-button');
+    if (b && String(b.className).includes('--stop')) { b.click(); return 'clicked'; }
+    return 'no-stop';
+  })()`,
+};
+
+const openConversationJs = (convId) => `(() => {
+  const want = '/chat/general/${convId}';
+  if (location.pathname.includes(want)) return 'same';
+  location.href = '${HOME_URL.slice(0, -1)}' + want;
+  return 'navigated';
+})()`;
+
+async function getState() {
+  return ev(JS.state);
+}
+
+async function waitFor(predicate, timeoutMs, intervalMs = 500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const st = await getState();
+      if (predicate(st)) return st;
+    } catch {}
+    await sleep(intervalMs);
+  }
+  return null;
+}
+
+async function ensureNewConversation() {
+  const st0 = await getState();
+  if (st0.rows === 0 && !st0.convId && st0.hasTextarea) return true;
+  await ev(JS.newConversation);
+  const st = await waitFor((s) => s.hasTextarea && s.rows === 0 && !s.convId, 12000);
+  if (st) return true;
+  await ev(`location.href = '${HOME_URL}'`);
+  const st2 = await waitFor((s) => s.hasTextarea && s.rows === 0, 12000);
+  return Boolean(st2);
+}
+
+async function openConversation(convId) {
+  const st0 = await getState();
+  if (st0.convId === convId && st0.hasTextarea) return true;
+  await ev(openConversationJs(convId));
+  const st = await waitFor((s) => s.hasTextarea && s.convId === convId && s.rows > 0, 25000);
+  if (st) return true;
+  const cur = await getState().catch(() => null);
+  if (cur && cur.convId !== convId) return false; // 对话已被删除/失效
+  return Boolean(cur && cur.hasTextarea && cur.convId === convId);
+}
+
+async function ensureModel(want) {
+  if (!want || !MODEL_IDS.has(want)) return false;
+  try {
+    const r = await ev(JS.modelOpen(want));
+    if (!r || !r.ok) { logErr('model switch: no model button'); return false; }
+    if (!r.changed) return true;
+    await sleep(500);
+    const pick = await ev(JS.modelPick(want));
+    if (!pick || !pick.ok) {
+      logErr('model switch: option not found', JSON.stringify(pick && pick.found));
+      await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`).catch(() => {});
+      return false;
+    }
+    await sleep(400);
+    const st = await getState();
+    if (!String(st.modelText || '').includes(want)) {
+      logErr('model switch: verify failed, current =', st.modelText);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    logErr('model switch error:', e?.message || String(e));
+    return false;
+  }
+}
+
+// ---------------- Cross-process UI lock (single desktop window) ----------------
+let lockHeld = false;
+async function acquireFileLock() {
+  if (lockHeld) return true;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  while (Date.now() < deadline) {
+    try {
+      const fd = fs.openSync(LOCK_PATH, 'wx');
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+      fs.closeSync(fd);
+      lockHeld = true;
+      return true;
+    } catch (e) {
+      if (e && e.code !== 'EEXIST') return false;
+      try {
+        const st = fs.statSync(LOCK_PATH);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) { fs.rmSync(LOCK_PATH, { force: true }); continue; }
+      } catch {}
+      await sleep(700);
+    }
+  }
+  return false;
+}
+function releaseFileLock() {
+  if (!lockHeld) return;
+  try { fs.rmSync(LOCK_PATH, { force: true }); } catch {}
+  lockHeld = false;
+}
+
+// ---------------- Prompt execution ----------------
+const sessions = new Map();
+let uiQueue = Promise.resolve();
+function withUiQueue(fn) {
+  const run = uiQueue.then(fn, fn);
+  uiQueue = run.then(() => {}, () => {});
+  return run;
+}
+
+async function runPrompt(session, text) {
+  session.aborted = false;
+  await ev(JS.closePopups).catch(() => {});
+  try { await ev(JS.ensureChatMode); } catch {}
+
+  // 1) 对话定位：已有 convId → 打开；否则新建
+  if (session.convId) {
+    const ok = await openConversation(session.convId);
+    if (!ok) {
+      logErr(`conversation ${session.convId} not found, starting a new one`);
+      session.convId = null;
+    }
+  }
+  if (!session.convId) {
+    const ok = await ensureNewConversation();
+    if (!ok) {
+      const st = await getState();
+      if (!st.hasTextarea) throw new Error('智谱清言页面未就绪（找不到输入框），请确认桌面端已登录并停留在对话页。');
+    }
+  }
+
+  // 2) 模型
+  if (session.modelId) await ensureModel(session.modelId);
+
+  // 3) 发送
+  const before = await getState();
+  const set = await ev(JS.setPrompt(text));
+  if (!set || !set.ok) throw new Error('填写输入框失败（' + (set && set.error) + '）');
+  await sleep(250);
+  let clickRes = await ev(JS.clickSend);
+  if (clickRes === 'disabled') {
+    await ev(JS.setPrompt(text));
+    await sleep(400);
+    clickRes = await ev(JS.clickSend);
+  }
+  if (clickRes !== 'clicked') {
+    throw new Error('发送按钮不可点击（' + clickRes + '），可能未登录或页面状态异常。');
+  }
+  logErr('prompt sent, waiting for reply ...');
+
+  // 4) 流式读取
+  let lastText = '';
+  let stable = 0;
+  let gotReply = false;
+  const start = Date.now();
+  while (true) {
+    if (session.aborted) {
+      try { await ev(JS.clickStop); } catch {}
+      return { cancelled: true };
+    }
+    if (Date.now() - start > PROMPT_TIMEOUT_MS) {
+      return { timedOut: true, text: lastText };
+    }
+    await sleep(400);
+    let st;
+    try { st = await getState(); } catch (e) { logErr('state poll error:', e?.message || String(e)); continue; }
+    if (!session.convId && st.convId) session.convId = st.convId;
+    if (st.assistantCount > before.assistantCount) {
+      gotReply = true;
+      const t = st.lastText || '';
+      if (t !== lastText) {
+        if (t.startsWith(lastText)) {
+          sendTextChunk(session.id, t.slice(lastText.length));
+        } else {
+          sendTextChunk(session.id, (lastText ? '\n' : '') + t);
+        }
+        lastText = t;
+      }
+      if (!st.generating && t.trim()) {
+        stable++;
+        if (stable >= 2) break;
+      } else {
+        stable = 0;
+      }
+    } else if (Date.now() - start > 12000 && !st.generating && st.sendDisabled) {
+      const bodyHint = await ev(`(document.body.innerText || '').slice(0, 4000)`).catch(() => '');
+      if (/额度|积分不足|登录|验证|频繁|上限/.test(String(bodyHint))) {
+        throw new Error('智谱清言未返回内容：可能积分不足/未登录/触发验证，请查看桌面端窗口提示。');
+      }
+    }
+  }
+  if (!gotReply) throw new Error('未捕获到智谱清言的回复（可能发送失败或页面异常）。');
+  return { text: lastText };
+}
+
+// ---------------- ACP request handling ----------------
+async function handleRequest(msg) {
+  const { id, method, params } = msg;
+  try {
+    switch (method) {
+      case 'initialize':
+        reply(id, {
+          protocolVersion: 1,
+          agentInfo: { name: '智谱清言 (via T3 UI bridge)', version: '2.0.9' },
+          agentCapabilities: {
+            loadSession: false,
+            promptCapabilities: { text: true, image: false, audio: false, embeddedContext: true },
+            mcpCapabilities: { http: false, sse: false },
+          },
+          authMethods: [],
+        });
+        break;
+
+      case 'session/new': {
+        const sessionId = 'zhipu-' + randomUUID();
+        sessions.set(sessionId, {
+          id: sessionId,
+          cwd: params?.cwd || process.cwd(),
+          modelId: DEFAULT_MODEL,
+          convId: null,
+          aborted: false,
+          busy: false,
+        });
+        reply(id, {
+          sessionId,
+          models: { currentModelId: DEFAULT_MODEL, availableModels: MODELS },
+          modes: { currentModeId: 'ui', availableModes: [{ id: 'ui', name: '智谱清言桌面 UI 桥 (R 类)' }] },
+        });
+        break;
+      }
+
+      case 'session/set_model':
+      case 'session/setModel': {
+        const s = sessions.get(params?.sessionId);
+        if (!s) { replyError(id, -32602, 'Unknown sessionId'); break; }
+        const raw = String(params?.modelId || params?.model || DEFAULT_MODEL);
+        const norm = raw.includes('/') ? raw.split('/').pop() : raw;
+        const lower = norm.toLowerCase();
+        const hit = MODELS.find((m) => m.modelId.toLowerCase() === lower);
+        s.modelId = hit ? hit.modelId : DEFAULT_MODEL;
+        reply(id, {});
+        break;
+      }
+
+      case 'session/set_mode':
+      case 'session/setMode':
+      case 'session/set_config_option':
+        reply(id, {});
+        break;
+
+      case 'session/prompt': {
+        const s = sessions.get(params?.sessionId);
+        if (!s) { replyError(id, -32602, 'Unknown sessionId'); break; }
+        const text = extractPromptText(params?.prompt);
+        if (!text) { replyError(id, -32602, 'Empty prompt'); break; }
+        if (s.busy) { replyError(id, -32600, 'Session is busy'); break; }
+        s.busy = true;
+        const stopReason = await withUiQueue(async () => {
+          if (!(await acquireFileLock())) {
+            sendTextChunk(s.id, '\n[智谱清言 UI 忙：等待其他线程释放桌面端超时，请稍后重试]\n');
+            return 'end_turn';
+          }
+          try {
+            const r = await runPrompt(s, text);
+            if (r.cancelled) return 'cancelled';
+            if (r.timedOut) {
+              sendTextChunk(s.id, `\n[智谱清言响应超时（${Math.round(PROMPT_TIMEOUT_MS / 1000)}s），已返回已收到的部分内容]\n`);
+              return 'end_turn';
+            }
+            return 'end_turn';
+          } catch (e) {
+            logErr('prompt error:', e?.stack || e?.message || String(e));
+            sendTextChunk(s.id, `\n[智谱清言执行失败] ${e?.message || String(e)}\n`);
+            return 'end_turn';
+          } finally {
+            releaseFileLock();
+            s.busy = false;
+          }
+        });
+        reply(id, { stopReason });
+        break;
+      }
+
+      case 'session/close':
+      case 'session/delete': {
+        const s = sessions.get(params?.sessionId);
+        if (s) {
+          s.aborted = true;
+          sessions.delete(s.id);
+        }
+        reply(id, {});
+        break;
+      }
+
+      default:
+        replyError(id, -32601, `Method not found: ${method}`);
+    }
+  } catch (err) {
+    logErr('request error', method, err?.stack || err?.message || String(err));
+    replyError(id, -32603, err?.message || String(err));
+  }
+}
+
+// ---------------- stdin loop ----------------
+let buffer = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buffer += chunk;
+  let idx;
+  while ((idx = buffer.indexOf('\n')) !== -1) {
+    const line = buffer.slice(0, idx).trim();
+    buffer = buffer.slice(idx + 1);
+    if (!line) continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch { continue; }
+    if (msg.method === 'session/cancel' || msg.method === '$/cancel_request') {
+      const sid = msg.params?.sessionId;
+      const s = sid && sessions.get(sid);
+      if (s) {
+        s.aborted = true;
+        ev(JS.clickStop).catch(() => {});
+      }
+      continue;
+    }
+    if (msg.id !== undefined && msg.method) handleRequest(msg);
+  }
+});
+process.stdin.on('end', () => {
+  try { releaseFileLock(); } catch {}
+  process.exit(0);
+});
+process.on('exit', () => { try { releaseFileLock(); } catch {} });
+process.on('uncaughtException', (e) => logErr('uncaught', e?.stack || String(e)));
+process.on('unhandledRejection', (e) => logErr('unhandled', e?.stack || String(e)));
