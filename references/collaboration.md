@@ -140,7 +140,10 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 - 部署脚本会渲染 `bridges/team-router-acp.mjs` 并在 `settings.json` 写入 Provider `team`（显示名「Agent Team (路由)」）。
 - 在 T3 新建线程的**模型选择器**里直接选：
   - `team`：多 Agent 全流程（1/4 S 规划 → 2/4 M 执行 → 3/4 S 复核 → 4/4 L 汇总），每步实时流式输出阶段标题与模型；
-  - `S` / `M` / `L`：单档路由，按降级链解析本机可用 Provider 后代理到其 ACP 桥接器。
+  - `S` / `M` / `L`：单档路由，按降级链解析本机可用 Provider 后代理到其 ACP 桥接器（不含受限项）；
+  - `L-restricted`：L 档，但给 `t3-model-tier.mjs resolve L` 加 `--allow-restricted`，降级链末尾的 `phanthy/Phai-A1`（R 类）可被兜底选中；
+  - `phanthy`：显式指定 phanthy（R 类桌面 UI 桥，`Phai-A1`），仅纯前端任务：单账号、不并发、不多开、人工在场、出现风控立即停；
+  - 全流程的显式开关：环境变量 `TEAM_ROUTER_ALLOW_RESTRICTED=1` 时，`team` 的每个阶段解析都允许 phanthy 兜底（默认关闭，只走 A/B 类）。
 - 路由桥内部调用 `t3-model-tier.mjs resolve <档> --json` 解析模型，再按 `settings.json` 的 `providerInstances[实例].config.commandPath/commandArgs` 启动对应 Provider 桥；不新建 T3 子线程，全部输出落在当前线程。
 - **远端执行机**：`deploy.mjs` 无条件渲染 `bridges/team-router-acp.mjs` 并写入 `entries.team`（模板里 `{{T3_DIR}}`/`{{T3_HOME_FWD}}`/`{{NODE_EXE_FWD}}` 按该机路径渲染），所以远端跑完部署/更新后模型选择器同样有「Agent Team (路由)」。远端任务直接在主控机 T3 界面切环境后选它即可；远端也可在 `多Agent使用说明.txt` / `t3-model-tier.mjs show` 里核对 `caches/team.json` 为 ready 且模型含 `team, S, M, L`。
 - 前置条件：T3 服务运行中；首次写入后 T3 会自动探测并生成 `caches/team.json`（status=ready，models: team, S, M, L）；若模型选择器没出现，重开新建线程对话框或重启 T3。

@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // Agent Team Router <-> ACP v1 stdio bridge for T3 Code
 // 作用：让 T3 的「模型选择器」里直接出现一个 Agent Team 路由 Provider（id: team）。
-//   - team : 多 Agent 全流程（S 规划 -> M 执行 -> S 复核 -> L 汇总），四步依次调用降级链解析出的本机可用模型
-//   - S/M/L: 单档路由，按降级链解析后直接代理到对应 Provider 的 ACP 桥接器
+//   - team        : 多 Agent 全流程（S 规划 -> M 执行 -> S 复核 -> L 汇总），四步依次调用降级链解析出的本机可用模型
+//   - S/M/L       : 单档路由，按降级链解析后直接代理到对应 Provider 的 ACP 桥接器
+//   - L-restricted: L 档但允许受限兜底（降级链最后一位 phanthy/Phai-A1 可被选中）
+//   - phanthy     : 显式指定 phanthy（R 类桌面 UI 桥，仅纯前端任务：单账号/不并发/人工在场）
+// 显式开关：环境变量 TEAM_ROUTER_ALLOW_RESTRICTED=1 时，team 全流程各阶段解析也允许 phanthy 兜底（默认关闭）。
 // 依赖：<T3_HOME>/userdata/settings.json 里的 providerInstances、<T3_DIR>/tools/t3-model-tier.mjs resolve。
 // 只写 JSON-RPC 到 stdout；诊断信息一律写 stderr。
 import fs from 'node:fs';
@@ -16,14 +19,19 @@ const SETTINGS_PATH = path.join(T3_HOME, 'userdata', 'settings.json');
 const TIER_HELPER = path.join(T3_DIR, 'tools', 't3-model-tier.mjs');
 const STAGE_TIMEOUT_MS = Number(process.env.TEAM_ROUTER_STAGE_TIMEOUT_MS || 20 * 60 * 1000);
 const INIT_TIMEOUT_MS = Number(process.env.TEAM_ROUTER_INIT_TIMEOUT_MS || 45000);
+const ALLOW_RESTRICTED_ENV = process.env.TEAM_ROUTER_ALLOW_RESTRICTED === '1';
+const PHANTHY_MODEL = 'Phai-A1';
 
 const MODELS = [
   { modelId: 'team', name: 'Agent Team 全流程 (S→M→S→L)', description: 'S 规划 → M 执行 → S 复核 → L 汇总，自动按降级链选模型' },
   { modelId: 'S', name: 'Agent Team · S 档 (规划/复核)', description: '按降级链解析到本机可用的最强模型' },
   { modelId: 'M', name: 'Agent Team · M 档 (执行/编码)', description: '按降级链解析到本机可用的中等模型' },
   { modelId: 'L', name: 'Agent Team · L 档 (低耗/压缩)', description: '按降级链解析到本机可用的低耗模型' },
+  { modelId: 'L-restricted', name: 'Agent Team · L 档 + 受限兜底', description: 'L 档降级链末尾允许 phanthy/Phai-A1（R 类，仅纯前端，单账号不并发）' },
+  { modelId: 'phanthy', name: 'Agent Team · phanthy (R 类纯前端)', description: '显式走 PhanthyWork 桌面 UI 桥 (Phai-A1)：只做纯前端任务，人工在场，不并发' },
 ];
 const MODEL_IDS = new Set(MODELS.map((m) => m.modelId));
+const MODEL_BY_LOWER = new Map(MODELS.map((m) => [m.modelId.toLowerCase(), m.modelId]));
 
 function logErr(...args) {
   try { process.stderr.write('[team-router-acp] ' + args.map(String).join(' ') + '\n'); } catch {}
@@ -64,8 +72,11 @@ function readSettings() {
 }
 
 // 通过 t3-model-tier.mjs resolve 解析某档位在本机的可用 Provider/模型（单一事实来源）
-function resolveTier(tier) {
-  const res = spawnSync(NODE_EXE, [TIER_HELPER, 'resolve', tier, '--json'], {
+// allowRestricted=true 时给 resolve 加 --allow-restricted，允许 R 类 phanthy 作为兜底
+function resolveTier(tier, allowRestricted = false) {
+  const args = [TIER_HELPER, 'resolve', tier, '--json'];
+  if (allowRestricted) args.push('--allow-restricted');
+  const res = spawnSync(NODE_EXE, args, {
     encoding: 'utf8',
     timeout: 30000,
     env: { ...process.env, T3CODE_HOME: T3_HOME, T3_HOME },
@@ -176,10 +187,11 @@ function killChild(child) {
 }
 
 // 在某个档位对应的 Provider 上跑一轮对话，流式回调文本
-async function runOnTier({ tier, text, cwd, onChunk, session }) {
-  const resolved = resolveTier(tier);
+// explicitResolved 可跳过降级链解析（例如显式指定 phanthy）
+async function runOnTier({ tier, text, cwd, onChunk, session, allowRestricted = false, explicitResolved = null }) {
+  const resolved = explicitResolved || resolveTier(tier, allowRestricted);
   const { instanceId, model } = resolved;
-  logErr(`tier ${tier} -> ${instanceId}/${model}`);
+  logErr(`tier ${tier} -> ${instanceId}/${model}${resolved.risk === 'R' ? ' (R restricted)' : ''}`);
   const child = spawnProvider(instanceId);
   session.child = child;
   const client = createAcpClient(child, onChunk);
@@ -291,22 +303,46 @@ async function handlePrompt(session, text) {
   const modelId = session.modelId || 'team';
   session.aborted = false;
 
+  // 显式指定 phanthy（R 类桌面 UI 桥，仅纯前端任务）
+  if (modelId === 'phanthy') {
+    sendTextChunk(session.id, `\n── phanthy · PhanthyWork 桌面 UI 桥 (${PHANTHY_MODEL}) · R 类仅纯前端 ──\n`);
+    const r = await runOnTier({
+      tier: 'phanthy',
+      text,
+      cwd,
+      onChunk: (c) => sendTextChunk(session.id, c),
+      session,
+      explicitResolved: { instanceId: 'phanthy', model: PHANTHY_MODEL, risk: 'R' },
+    });
+    return r.cancelled ? 'cancelled' : 'end_turn';
+  }
+
   if (modelId !== 'team') {
-    const tier = String(modelId).toUpperCase();
-    const r = await runOnTier({ tier, text, cwd, onChunk: (c) => sendTextChunk(session.id, c), session });
+    // L-restricted：L 档允许受限兜底；S/M/L：不允许受限
+    const tier = modelId === 'L-restricted' ? 'L' : String(modelId).toUpperCase();
+    const allowRestricted = modelId === 'L-restricted';
+    if (allowRestricted) {
+      sendTextChunk(session.id, '\n[L-restricted：允许降级链末尾 phanthy/Phai-A1（R 类，仅纯前端，单账号不并发，人工在场）]\n');
+    }
+    const r = await runOnTier({ tier, text, cwd, onChunk: (c) => sendTextChunk(session.id, c), session, allowRestricted });
     return r.cancelled ? 'cancelled' : 'end_turn';
   }
 
   // 多 Agent 全流程：S 规划 -> M 执行 -> S 复核 -> L 汇总
+  const allowRestricted = ALLOW_RESTRICTED_ENV;
+  if (allowRestricted) {
+    sendTextChunk(session.id, '[TEAM_ROUTER_ALLOW_RESTRICTED=1：全流程各阶段允许 phanthy 作为降级链末尾兜底（R 类，仅纯前端）]\n');
+  }
   const stages = [];
   const runStage = async (label, tier, brief) => {
     if (session.aborted) throw new Error('cancelled');
     let resolvedInfo = null;
-    try { resolvedInfo = resolveTier(tier); } catch (e) {
+    try { resolvedInfo = resolveTier(tier, allowRestricted); } catch (e) {
       sendTextChunk(session.id, `\n\n── ${label} ──\n[无法解析 ${tier} 档：${e.message}]\n`);
       throw e;
     }
-    sendTextChunk(session.id, `\n\n── ${label} · ${resolvedInfo.instanceId}/${resolvedInfo.model} ──\n`);
+    const restrictedNote = resolvedInfo.risk === 'R' ? ' · R 类仅纯前端' : '';
+    sendTextChunk(session.id, `\n\n── ${label} · ${resolvedInfo.instanceId}/${resolvedInfo.model}${restrictedNote} ──\n`);
     let out = '';
     const r = await runOnTier({
       tier,
@@ -314,6 +350,7 @@ async function handlePrompt(session, text) {
       cwd,
       onChunk: (c) => { out += c; sendTextChunk(session.id, c); },
       session,
+      allowRestricted,
     });
     if (r.cancelled) throw new Error('cancelled');
     return out.trim();
@@ -381,7 +418,7 @@ async function handleRequest(msg) {
         if (!s) { replyError(id, -32602, 'Unknown sessionId'); break; }
         const raw = String(params?.modelId || params?.model || 'team');
         const norm = raw.includes('/') ? raw.split('/').pop() : raw;
-        s.modelId = MODEL_IDS.has(norm) ? norm : (MODEL_IDS.has(norm.toUpperCase()) ? norm.toUpperCase() : 'team');
+        s.modelId = MODEL_IDS.has(norm) ? norm : (MODEL_BY_LOWER.get(norm.toLowerCase()) || 'team');
         reply(id, {});
         break;
       }

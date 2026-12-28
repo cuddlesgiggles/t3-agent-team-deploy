@@ -14,7 +14,7 @@
 | 2 | **全固定盘检测** | 枚举所有盘符（C..Z），按应用目录名扫描（含 `<盘>:\Program Files\<应用>`），装在 F/G/H 等任意盘都能识别；不传 `--t3-dir` 时还会自动寻找 `T3Code` 目录 |
 | 3 | **缺省 Agent 降级链** | S/M/L 三档各有一条候选链，缺谁自动换下一个（官方直连优先 → 受限客户端兜底 → 第三方中转按缓存跳过）；部署时按本机可用 Provider 自动回填默认/兜底/文本生成模型 |
 | 4 | **模型分级 durable workflows** | 写入 `home/workflows/tiered-delivery.ts`（S 规划 → M 执行 → S 复核 → L 汇总）与 `quick-task.ts`（L 档单步），配 `tools/t3-model-tier.mjs` 做档位解析、线程切档、上下文压缩 |
-| 4.5 | **模型选择器直选 Agent Team（本机 + 远端执行机）** | 自动接入路由 Provider `team`（`bridges/team-router-acp.mjs`）：在 T3 模型选择器里直接选 `team`（全流程 S→M→S→L）或 `S`/`M`/`L`（单档自动降级路由），无需手跑工作流；每台电脑（含远端执行机）部署后都有，主控机切到远端环境建线程即可远程用该路由 |
+| 4.5 | **模型选择器直选 Agent Team（本机 + 远端执行机）** | 自动接入路由 Provider `team`（`bridges/team-router-acp.mjs`）：在 T3 模型选择器里直接选 `team`（全流程 S→M→S→L）、`S`/`M`/`L`（单档自动降级路由）、`L-restricted`（L 档允许 phanthy 兜底）、`phanthy`（显式 R 类纯前端 UI 桥）；`TEAM_ROUTER_ALLOW_RESTRICTED=1` 可让全流程也允许 phanthy 兜底。每台电脑（含远端执行机）部署后都有 |
 | 5 | **多机协作** | 基于 Tailscale + `t3 environment link`：列出远端环境、按主控机搭建任务、远端成果走 Git 分支回流；技能内置「搭任务前先确认主控机」硬性流程 |
 | 6 | **风控与委派边界** | 区分 A 官方直连 / B 受限客户端 / C 第三方中转 / R 桌面 UI 桥；受限客户端只做纯前端任务委派（不并发、不多开、不批量、不高频、单账号、人工在场） |
 
