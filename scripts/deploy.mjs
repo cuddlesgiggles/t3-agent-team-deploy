@@ -41,12 +41,12 @@ const DISPLAY_NAMES = {
 };
 
 // ---- 缺省 Agent 层级（降级链）：某台电脑缺某个 Agent 时，按链自动换下一个 ----
-// risk: A=官方直连(可常规委派)  B=受限客户端(仅纯前端任务委派)  C=第三方中转  R=桌面UI桥(受限+人工在场)
+// risk: A=官方直连(可常规委派)  B=受限客户端(仅纯前端任务委派)  R=桌面UI桥(受限+人工在场)
+// 说明：claudeAgent 已退出队伍（没有 opus 的第三方中转）；magpie 网关模型只在 zcode 里考虑（zcode-default 背后走 magpie）。
 const TIER_CHAINS = {
   S: {
     label: 'S 档 最强（规划 / 复核 / 复杂推理）',
     chain: [
-      { instanceId: 'claudeAgent', model: 'claude-opus-5-6', risk: 'C' },
       { instanceId: 'teleagent', model: 'chat-flagship', risk: 'A' },
       { instanceId: 'scnet', model: 'GLM-5.4', risk: 'A' },
       { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
@@ -62,7 +62,6 @@ const TIER_CHAINS = {
       { instanceId: 'teleagent', model: 'chat-pro', risk: 'A' },
       { instanceId: 'scnet', model: 'DeepSeek-V4.1-Flash-261214', risk: 'A' },
       { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
-      { instanceId: 'claudeAgent', model: 'claude-sonnet-5-6', risk: 'C' },
       { instanceId: 'doubao', model: 'person-deepseek-v4-1-flash-261017', risk: 'B' },
       { instanceId: 'workbuddyai', model: 'deepseek-v4.1-flash', risk: 'B' },
       { instanceId: 'workbuddy', model: 'deepseek-v4.1-flash', risk: 'B' },
@@ -84,9 +83,12 @@ const TIER_CHAINS = {
   },
 };
 const BUILTIN_PROVIDERS = new Set(['claudeAgent', 'codex']);
+// 已退出队伍的 Provider：不再参与分档，即使有缓存也不选
+const RETIRED_PROVIDERS = new Set(['claudeAgent']);
 // Pick the first chain entry whose provider is available on this machine (restricted entries skipped).
-// 内置 Provider（claudeAgent/codex）必须有 T3 探测缓存 status=ready 才算可用（与 t3-model-tier.mjs 规则一致）。
+// 内置 Provider（codex）必须有 T3 探测缓存 status=ready 才算可用（与 t3-model-tier.mjs 规则一致）。
 function chainAvailable(id, have) {
+  if (RETIRED_PROVIDERS.has(id)) return false;
   if (have.has(id)) return true;
   if (BUILTIN_PROVIDERS.has(id)) {
     const st = readCacheStatus(id);
@@ -1291,7 +1293,7 @@ async function main() {
     lines.push('  - T3 自身扫描：<HOME>/.cursor/skills、<HOME>/.agents/skills、<HOME>/.codex/skills、<HOME>/.claude/skills（用户级）+ 项目内同名 4 个目录 + <HOME>/.cursor/skills-cursor（系统级）；子目录需含 SKILL.md。');
     lines.push('  - 输入框：$ 插入「$技能名 」（Provider 原生识别）；: 读取 SKILL.md 全文插入草稿（任何 Provider 通用）；/skill:name 走 Provider 原生投递。');
     lines.push('  - 项目级落点 .qoder/.zcode/.workbuddy/.dsh 不在 T3 扫描列表内，只对各自 CLI 生效；要让 T3 全 Provider 可见，需挂到项目 .claude/skills 或 .agents/skills。');
-    lines.push('  - 各 Provider 技能池各自独立（claudeAgent≈~/.claude/skills、doubao≈~/.agents/skills、zcode≈~/.zcode/skills、dsh≈~/.dsh/skills、raccoon≈~/.box-agent/skills、phanthy≈~/.phanthy-code/skills）。');
+    lines.push('  - 各 Provider 技能池各自独立（doubao≈~/.agents/skills、zcode≈~/.zcode/skills、dsh≈~/.dsh/skills、raccoon≈~/.box-agent/skills、phanthy≈~/.phanthy-code/skills；内置 claudeAgent 的 ~/.claude/skills 已不参与分档）。');
     lines.push('');
     lines.push('六、多机协作：主控机选择与任务搭建');
     lines.push('------------------------------------------------------------');
@@ -1304,12 +1306,13 @@ async function main() {
     lines.push('------------------------------------------------------------');
     lines.push('  - 官方直连通道（单账号、官方 CLI/API）：可常规委派（规划/编码/测试/长任务）。');
     lines.push('  - 严格受限客户端（PhanthyWork 桌面 UI 桥，以及平台侧风控严格的 C 端账号）：只做纯前端任务委派——仅经界面输入框 + 工作区识别派任务、读回复；不改配置/数据库/内部接口，不并发、不多开、不批量、不高频，单账号固定，人工在场，出现风控/验证码提示立即停止。');
-    lines.push('  - 第三方中转（如 claudeAgent 自定义 ANTHROPIC_BASE_URL）：不当作官方通道，注意 key 失效与数据合规。');
+    lines.push('  - 第三方中转（自定义 ANTHROPIC_BASE_URL 等）：不当作官方通道，注意 key 失效与数据合规；claudeAgent 已退出队伍（没有 opus 第三方中转）。');
     lines.push('  - 铁律：一平台一账号；不批量注册；不逆向签名；不把同一账号分给多机并发；额度优先官方 API Key/订阅。');
     lines.push('');
     lines.push('八、缺省 Agent 的应对层级（降级链：缺谁就自动换下一个）');
     lines.push('------------------------------------------------------------');
-    lines.push('  风险标记：A=官方直连（可常规委派）  B=受限客户端（只做纯前端任务委派）  C=第三方中转  R=桌面UI桥（受限+人工在场）');
+    lines.push('  风险标记：A=官方直连（可常规委派）  B=受限客户端（只做纯前端任务委派）  R=桌面UI桥（受限+人工在场）');
+    lines.push('  说明：claudeAgent 已退出队伍（无 opus 第三方中转）；magpie 网关模型只在 zcode 内考虑（zcode-default 背后走 magpie，不单列为独立 Provider）。');
     for (const tier of ['S', 'M', 'L']) {
       const t = TIER_CHAINS[tier];
       const have = new Set(Object.keys(entries));

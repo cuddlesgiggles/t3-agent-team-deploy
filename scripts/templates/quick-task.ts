@@ -5,7 +5,7 @@
 // 可选覆盖模型：model = "instanceId/model"（例如 "teleagent/chat-pro"、"workbuddyai/hy4flash-free"）。
 // 缺省场景请用 t3-model-tier.mjs workflow quick-task 启动：会自动带入 L 档降级链在本机解析出的可用模型。
 
-const DEFAULT_L = { instanceId: "doubao", model: "seed-lite-7b" };
+const DEFAULT_L = { instanceId: "teleagent", model: "chat-nano" };
 
 const parseModel = (value, fallback) => {
   if (!value || typeof value !== "string") return fallback;

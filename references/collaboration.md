@@ -91,28 +91,27 @@ T3="E:\T3Code\bin\t3.cmd"
 
 ## 4. 模型分级、缺省降级链与压缩
 
-每档是一条**降级链**（从上到下取第一个本机可用项；风险标记 A=官方直连 B=受限客户端 C=第三方中转 R=桌面UI桥）：
+每档是一条**降级链**（从上到下取第一个本机可用项；风险标记 A=官方直连 B=受限客户端 R=桌面UI桥；`claudeAgent` 已退出队伍、没有 opus 第三方中转；magpie 网关模型只在 `zcode` 内考虑，`zcode-default` 背后走 magpie）：
 
 | 档 | 用途 | 降级链（→ 顺序） |
 |---|---|---|
-| S | 规划、复杂问题、复核 | `claudeAgent/claude-opus-5-6`(C) → `teleagent/chat-flagship`(A) → `scnet/GLM-5.4`(A) → `zcode/zcode-default`(A) → `workbuddyai/gpt-6.3-astra`(B) → `doubao/person-glm-5-4`(B) → `workbuddy/glm-5.4`(B) → `raccoon/sn-sensenova-6-9-flash`(B) |
-| M | 执行、日常编码 | `teleagent/chat-pro`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `zcode/zcode-default`(A) → `claudeAgent/claude-sonnet-5-6`(C) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) |
+| S | 规划、复杂问题、复核 | `teleagent/chat-flagship`(A) → `scnet/GLM-5.4`(A) → `zcode/zcode-default`(A) → `workbuddyai/gpt-6.3-astra`(B) → `doubao/person-glm-5-4`(B) → `workbuddy/glm-5.4`(B) → `raccoon/sn-sensenova-6-9-flash`(B) |
+| M | 执行、日常编码 | `teleagent/chat-pro`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `zcode/zcode-default`(A) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) |
 | L | 简单问题、标题等文本生成、压缩上下文 | `teleagent/chat-nano`(A) → `scnet/GLM-5.3-Flash`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `phanthy/Phai-A1`(R, 需 `--allow-restricted`) |
 
 ### 4.1 解析规则（`t3-model-tier.mjs plan|resolve|show`）
 
-- 可用 = `settings.json` 已接入且 `enabled !== false` + `caches/<id>.json` 的 `status` 为 `ready`（或 T3 未启动无缓存时按已接入判定）+ 该 Provider 的 `models[].slug` 含候选模型；`claudeAgent`/`codex` 是内置 Provider，**必须有 `ready` 缓存才算可用**（避免中转 key 失效时还选它）。
-- 链上全不可用 → 兜底从任意可用 Provider 取默认模型；`phanthy`（R 类桌面 UI 桥）永远不自动选，除非显式 `--allow-restricted`。
-- 风险顺序即链顺序：有 A 类官方通道时 S/M 档不会落到 B 类；B 类只做兜底且只接纯前端任务；C 类按缓存状态自动跳过。
+- 可用 = `settings.json` 已接入且 `enabled !== false` + `caches/<id>.json` 的 `status` 为 `ready`（或 T3 未启动无缓存时按已接入判定）+ 该 Provider 的 `models[].slug` 含候选模型；内置 `codex` **必须有 `ready` 缓存才算可用**；`claudeAgent` 已退役（`RETIRED_PROVIDERS`），永不参与分档。
+- 链上全不可用 → 兜底从任意可用 Provider 取默认模型（跳过 `claudeAgent`）；`phanthy`（R 类桌面 UI 桥）永远不自动选，除非显式 `--allow-restricted`。
+- 风险顺序即链顺序：有 A 类官方通道时 S/M 档不会落到 B 类；B 类只做兜底且只接纯前端任务。
 - 部署脚本 `deploy.mjs` 用同一套链解析并写入/修正 `settings.json` 的 `defaultModelSelection`（M 首选）、`fallbackModelSelection`（M 次选）、`textGenerationModelSelection`（L 首选）；本机缺失的已配置 Provider 会被替换并 warning。
 
 ### 4.2 缺省场景的固定安排
 
 | 缺失情况 | 工作安排 |
 |---|---|
-| 缺 `claudeAgent`（中转 key 失效/未配置） | S 档降 `teleagent/chat-flagship` → `scnet/GLM-5.4` → `zcode/zcode-default` |
 | 缺 `doubao` | M 档由 `teleagent/chat-pro` → `scnet` → `zcode` 兜住；L 档 `teleagent/chat-nano` → `scnet/GLM-5.3-Flash` → `zcode` |
-| 缺 `teleagent` | M 档降 `scnet/DeepSeek-V4.1-Flash-261214` → `zcode/zcode-default` → `claudeAgent/claude-sonnet-5-6` |
+| 缺 `teleagent` | M 档降 `scnet/DeepSeek-V4.1-Flash-261214` → `zcode/zcode-default` → `doubao/person-deepseek-v4-1-flash-261017` |
 | 缺 `scnet` / `zcode` / `raccoon` / `grok` / `antigravity` / `deveco` | 不影响团队，只少一个通道，链自动跳过 |
 | 缺 `phanthy`（或桌面端未开 / 缺 Python+uiautomation） | 不做纯前端 UI 委派，该能力直接跳过；其余流程照常 |
 | 只剩 1 个 Provider | S/M/L 三档全落到它（用它可用模型挑最强/最省）；只剩受限客户端时只接纯前端任务，编码/测试改人工或补接官方通道 |
@@ -143,7 +142,7 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 |---|---|---|
 | A 官方直连（官方 CLI/接口、单账号） | zcode、teleagent、dsh、antigravity、scnet、deveco | 常规委派：规划、编码、测试、长任务、并行 |
 | B 严格受限客户端（桌面 UI 自动化或 C 端强风控账号） | phanthy（UI 桥）、doubao、workbuddy、workbuddyai、raccoon、grok | **只做纯前端任务委派**：只经界面输入框 + 工作区识别派任务、读回复；不改配置/数据库/内部接口/签名；不并发、不多开、不批量、不高频；单账号；人工在场；出现风控/验证码立即停 |
-| C 第三方中转（自定义 `ANTHROPIC_BASE_URL` 等） | claudeAgent（如走 spanagent 等中转） | 不当官方通道；注意 key 失效、限流与数据经第三方；不用于敏感数据 |
+| C 第三方中转（自定义 `ANTHROPIC_BASE_URL` 等） | 不作为团队分档来源 | 不当官方通道；注意 key 失效、限流与数据经第三方；不用于敏感数据。`claudeAgent` 已退出队伍（没有 opus 第三方中转） |
 
 ### 5.2 纯前端任务委派清单（B 级）
 
@@ -164,7 +163,7 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 
 - T3 扫描：`<HOME>/.cursor/skills`、`<HOME>/.agents/skills`、`<HOME>/.codex/skills`、`<HOME>/.claude/skills`（用户级）+ 项目下同名 4 个 + `<HOME>/.cursor/skills-cursor`（系统级）；子目录需 `SKILL.md`。
 - 触发：`$` 原生提及（插入 `$name `）；`:` 读取 `SKILL.md` 全文插入草稿（全 Provider 通用）；`/skill:name` 走 Provider 原生投递。
-- 各 Provider 原生技能目录：`~/.claude/skills`（claudeAgent）、`~/.agents/skills`（doubao）、`~/.zcode/skills`（zcode）、`~/.dsh/skills`（dsh）、`~/.box-agent/skills`（raccoon）、`~/.phanthy-code/skills`（phanthy）；WorkBuddy 走隔离 profile 内置插件。
+- 各 Provider 原生技能目录：`~/.agents/skills`（doubao）、`~/.zcode/skills`（zcode）、`~/.dsh/skills`（dsh）、`~/.box-agent/skills`（raccoon）、`~/.phanthy-code/skills`（phanthy）；WorkBuddy 走隔离 profile 内置插件（`~/.claude/skills` 属内置 claudeAgent，已退出队伍、不参与分档）。
 - 项目级落点 `.qoder/skills`、`.zcode/skills`、`.workbuddy/skills`、`.dsh/skills` 只对各自 CLI 生效；T3 全 Provider 可见需 `.claude/skills` 或 `.agents/skills`。
 
 ## 7. 登录态复用（先复用本机登录态，复用不到再让用户登录）

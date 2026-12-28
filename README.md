@@ -34,7 +34,7 @@
 | `grok` | Grok (xAI Build) | 原生 `grok agent stdio` | `Login-Grok.cmd`；需代理通 `auth.x.ai` 且 OAuth 未过期 | B 纯前端 |
 | `phanthy` | PhanthyWork | **桌面 UI 桥** `phanthy-ui-acp.py`（Python + uiautomation：选工作区 → 输入框 → 运行 → 读回复）；无 Python 时回退 CLI | 复用桌面账号并保持桌面端运行；免费档 CLI 会 402 | R 纯前端（严格） |
 
-> 委派边界：**A 官方直连**可常规委派（规划/编码/测试/长任务/并行）；**B/R 受限客户端**只做纯前端任务委派；`claudeAgent` 等走自定义 `ANTHROPIC_BASE_URL` 的属 **C 第三方中转**，注意 key 失效与数据合规。
+> 委派边界：**A 官方直连**可常规委派（规划/编码/测试/长任务/并行）；**B/R 受限客户端**只做纯前端任务委派。`claudeAgent` 已退出队伍（没有 opus 的第三方中转）；**magpie 网关模型只在 `zcode` 内考虑**（`zcode-default` 背后走 magpie，不单列 Provider）。
 
 ## 快速开始
 
@@ -67,13 +67,13 @@ node "<解压目录>\scripts\deploy.mjs" --install-missing --launch --verify
 
 | 档 | 用途 | 候选链（→ 从上到下取第一个本机可用项） |
 |---|---|---|
-| S | 规划、复杂推理、复核 | `claudeAgent/claude-opus-5-6`(C) → `teleagent/chat-flagship`(A) → `scnet/GLM-5.4`(A) → `zcode/zcode-default`(A) → `workbuddyai/gpt-6.3-astra`(B) → `doubao/person-glm-5-4`(B) → `workbuddy/glm-5.4`(B) → `raccoon/sn-sensenova-6-9-flash`(B) |
-| M | 执行、日常编码 | `teleagent/chat-pro`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `zcode/zcode-default`(A) → `claudeAgent/claude-sonnet-5-6`(C) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) |
+| S | 规划、复杂推理、复核 | `teleagent/chat-flagship`(A) → `scnet/GLM-5.4`(A) → `zcode/zcode-default`(A) → `workbuddyai/gpt-6.3-astra`(B) → `doubao/person-glm-5-4`(B) → `workbuddy/glm-5.4`(B) → `raccoon/sn-sensenova-6-9-flash`(B) |
+| M | 执行、日常编码 | `teleagent/chat-pro`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `zcode/zcode-default`(A) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) |
 | L | 简单问题、文本生成、压缩上下文 | `teleagent/chat-nano`(A) → `scnet/GLM-5.3-Flash`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `phanthy/Phai-A1`(R，仅 `--allow-restricted`) |
 
-- **可用判定**：`settings.json` 已接入且启用 + `caches/<id>.json` 状态 `ready`（T3 未启动无缓存时仅按已接入判定）+ 模型列表含该 slug；内置 `claudeAgent/codex` 必须有 `ready` 缓存才算可用。
+- **可用判定**：`settings.json` 已接入且启用 + `caches/<id>.json` 状态 `ready`（T3 未启动无缓存时仅按已接入判定）+ 模型列表含该 slug；内置 `codex` 必须有 `ready` 缓存才算可用；`claudeAgent` 已退役，永不参与分档。
 - **解析命令**：`node <T3_DIR>/tools/t3-model-tier.mjs show | plan | resolve <S|M|L>`；`use <档> <threadId>` 切档；`compact <threadId>` 压缩前切 L 档；`workflow tiered-delivery|quick-task "<project>" "<task>"` 自动带入解析后的模型。
-- **缺失安排**：缺 `claudeAgent` → S 档降 `teleagent/chat-flagship`；缺 `doubao` → M/L 档由 `teleagent → scnet → zcode` 兜住；缺 `phanthy` → 不做纯前端 UI 委派；只剩受限客户端 → 只接纯前端任务，编码/测试改人工或补接官方通道。
+- **缺失安排**：缺 `doubao` → M/L 档由 `teleagent → scnet → zcode` 兜住；缺 `teleagent` → `scnet → zcode → 受限客户端`；缺 `phanthy` → 不做纯前端 UI 委派；只剩受限客户端 → 只接纯前端任务，编码/测试改人工或补接官方通道。
 
 ## 部署产物
 
