@@ -84,9 +84,10 @@ const TIER_CHAINS = {
     ],
   },
   L: {
-    label: 'L 档 低耗 / 免费（简单问题 / 标题等文本生成 / 压缩上下文；SCNet-Max 低优先级兜底）',
+    label: 'L 档 低耗 / 免费（简单问题 / 标题等文本生成 / 压缩上下文；含 zcode magpie MiniMax-M3.1-Flash；SCNet-Max 低优先级兜底）',
     chain: [
       { instanceId: 'teleagent', model: 'chat-nano', risk: 'A' },
+      { instanceId: 'zcode', model: 'minimax-code/MiniMax-M3.1-Flash', risk: 'A' },
       { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
       { instanceId: 'workbuddyai', model: 'hy4flash-free', risk: 'B' },
       { instanceId: 'workbuddy', model: 'hy4flash-free', risk: 'B' },

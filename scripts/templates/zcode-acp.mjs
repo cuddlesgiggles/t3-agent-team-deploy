@@ -17,6 +17,7 @@ const MAGPIE_MODELS = [
   { modelId: 'auto/kimi-k3.1-pro', name: 'magpie · Kimi K3.1 Pro (auto)', description: 'magpie 网关路由 Kimi-K3.1（当前走 trae-cn）' },
   { modelId: 'trae-cn/minimax-m4-max', name: 'magpie · MiniMax-M4 (trae-cn)', description: 'magpie → trae-cn MiniMax-M4 Max' },
   { modelId: 'trae-cn/deepseek-v4.1-flash-1214', name: 'magpie · DeepSeek-V4.1-Flash-1214 (trae-cn)', description: 'magpie → trae-cn DeepSeek-V4.1-Flash-1214' },
+  { modelId: 'minimax-code/MiniMax-M3.1-Flash', name: 'magpie · MiniMax-M3.1-Flash (minimax-code)', description: 'magpie → minimax-code MiniMax-M3.1-Flash（L 档低耗）' },
   { modelId: 'trae-cn/kimi-k3.1-pro', name: 'magpie · Kimi K3.1 Pro (trae-cn)', description: 'magpie → trae-cn Kimi-K3.1-Pro（直连，可能限流）' },
   { modelId: 'trae-cn/deepseek-v4.1-flash-1214-max', name: 'magpie · DeepSeek-V4.1-Flash-1214 Max (trae-cn)', description: 'magpie → trae-cn DeepSeek-V4.1-Flash-1214 Max' },
 ];
