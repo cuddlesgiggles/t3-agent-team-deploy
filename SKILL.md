@@ -246,8 +246,8 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
   只在本机启动 T3 线程，绝不联系被控机。
 - **模式 B「各机本地任务」**：主控机通过 peer-link MCP 指挥被控机完成其本地任务：
   - `node tools/t3-fleet.mjs status`：查看本机项目/线程 + 各被控机项目/线程（确认是否真的调用了被控机）；
-  - `node tools/t3-fleet.mjs remote <ee71|zhuanz> --task "..." [--project <被控机项目id>] [--provider zcode --model zcode-default] [--archive]`；
-  - `node tools/t3-fleet.mjs fleet --manifest tasks.json [--archive]`：并行下发多机本地任务并汇总。
+  - `node tools/t3-fleet.mjs remote <ee71|zhuanz> --task "..." [--project <被控机项目id>] [--provider workbuddyai|teleagent] [--model <slug>] [--attach a,b] [--archive]`（`--attach` 可上传附件给被控机线程；`--force` 允许 duodao 任务跨机）；
+  - `node tools/t3-fleet.mjs fleet --manifest tasks.json [--archive]`：并行下发多机本地任务并汇总（manifest 项可带 `attachments:[...]`）。
 - 配置：`<T3_HOME>/userdata/fleet-targets.json`（每台被控机的 url / tokenFile / t3Dir）。
 - 护栏：`remote` / `fleet` 的任务文本含 `duodao` 或指向主控机 duodao 项目会被拒绝（除非 `--force`）；duodao 任务必须留在主控机。
-- 被控机目前只注册了自动生成的 `No project`（scratch），没有 duodao 项目；被控机任务默认在 scratch 或 `--project` 指定的本机项目里跑。
+- 被控机目前只注册了自动生成的 `No project`（scratch），没有 duodao 仓库；duodao 仓库内已配 `tools/delegate.mjs` + `docs/多机委派规则.md`（主控自主委派只读/附件子任务，EE71→workbuddyai/deepseek-v4.1-flash、ZhuanZ→teleagent/chat-pro）。

@@ -114,7 +114,7 @@ async function mcpClient(target) {
     if (r?.error) throw new Error(`MCP ${name} 失败: ${JSON.stringify(r.error)}`);
     return r;
   }
-  return { rpc, call, textOf };
+  return { rpc, call, textOf, base };
 }
 
 // ---------- 本机状态（只读 statev2.sqlite） ----------
@@ -202,12 +202,32 @@ async function dispatchRemote(targetName, opts, flags) {
   const model = opts.model || flags.model || 'zcode-default';
   const title = opts.title || flags.title || `主控机委派：${target.label || target.key}`;
   const m = await mcpClient(target);
+  // 可选附件：--attach a,b 或 manifest 里 attachments:[...]，上传给被控机线程作为附件
+  const attachList = [];
+  const rawAttach = opts.attachments || (flags.attach ? (Array.isArray(flags.attach) ? flags.attach : String(flags.attach).split(',')) : []);
+  if (rawAttach.length) {
+    for (const f of rawAttach) {
+      const abs = path.resolve(String(f).trim());
+      const bytes = fs.readFileSync(abs);
+      const name = path.basename(abs);
+      const mimeType = /\\.(json|txt|md|csv|log|ya?ml|cs|ts|js|mjs|ps1|py)$/i.test(name) ? 'text/plain' : 'application/octet-stream';
+      const prep = await m.call('t3_attachment_prepare_upload', { upload: { type: 'file', name, mimeType, sizeBytes: bytes.length } });
+      let pj; try { pj = JSON.parse(m.textOf(prep)); } catch { pj = null; }
+      const url = pj?.uploadUrl || (pj?.relativeUrl ? m.base + pj.relativeUrl : null);
+      if (!url || !pj?.attachmentId) throw new Error(`附件预上传失败: ${name} ${m.textOf(prep).slice(0, 200)}`);
+      const up = await fetch(url, { method: 'POST', body: bytes });
+      if (!up.ok) throw new Error(`附件上传失败: ${name} HTTP ${up.status}`);
+      attachList.push({ type: 'file', id: pj.attachmentId, name, mimeType, sizeBytes: bytes.length });
+    }
+    console.log(`[remote:${target.key}] 已上传附件 ${attachList.length} 个：${attachList.map((a) => a.name).join(', ')}`);
+  }
   const launchArgs = {
     title,
     runtimeMode: 'auto',
     modelSelection: { instanceId: provider, model },
-    message: task,
+    message: task + (attachList.length ? `\n\n[主控机附带附件 ${attachList.length} 个：${attachList.map((a) => a.name).join('、')}；请直接读取附件内容]` : ''),
   };
+  if (attachList.length) launchArgs.attachments = attachList;
   if (projectId) launchArgs.projectId = projectId; else launchArgs.scratch = true;
   const launched = await m.call('t3_thread_launch', launchArgs);
   const lt = m.textOf(launched);
@@ -246,7 +266,7 @@ async function dispatchRemote(targetName, opts, flags) {
 async function cmdRemote(pos, flags) {
   const name = pos[1] || flags.target;
   if (!name) throw new Error('用法: remote <目标名> --task "任务" [--project <projectId>]');
-  const r = await dispatchRemote(name, { task: readTask(flags), projectId: flags.project, provider: flags.provider, model: flags.model, title: flags.title }, flags);
+  const r = await dispatchRemote(name, { task: readTask(flags), projectId: flags.project, provider: flags.provider, model: flags.model, title: flags.title, attachments: flags.attach ? String(flags.attach).split(',') : undefined }, flags);
   if (flags.json === 'true') console.log(JSON.stringify(r, null, 2));
 }
 
