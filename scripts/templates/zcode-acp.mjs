@@ -4,10 +4,67 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const NODE_EXE = process.env.ZCODE_BRIDGE_NODE_EXE || '{{T3_DIR}}/runtime/node.exe';
 const ZCODE_CJS = process.env.ZCODE_BRIDGE_CLI_ENTRY || '{{ZCODE_DIR}}/resources/glm/zcode.cjs';
 const BUILTIN_CONFIG = process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE || '{{ZCODE_DIR}}/resources/config/provider/zcode-builtin.json';
+// ZCode CLI 没有 --model 参数：每次无头调用默认取个人 provider_config.json 的 modelOrder 首个模型。
+// 这里通过在调用期间临时写入 personal provider_config.json 的 defaultModelSelection 来指定 magpie 模型，结束后恢复原值。
+const PERSONAL_CONFIG = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG || path.join(os.homedir(), '.zcode', 'v2', 'provider_config.json');
+const MAGPIE_MODELS = [
+  { modelId: 'auto/kimi-k3.1-pro', name: 'magpie · Kimi K3.1 Pro (auto)', description: 'magpie 网关路由 Kimi-K3.1（当前走 trae-cn）' },
+  { modelId: 'trae-cn/minimax-m4-max', name: 'magpie · MiniMax-M4 (trae-cn)', description: 'magpie → trae-cn MiniMax-M4 Max' },
+  { modelId: 'trae-cn/deepseek-v4.1-flash-1214', name: 'magpie · DeepSeek-V4.1-Flash-1214 (trae-cn)', description: 'magpie → trae-cn DeepSeek-V4.1-Flash-1214' },
+  { modelId: 'trae-cn/kimi-k3.1-pro', name: 'magpie · Kimi K3.1 Pro (trae-cn)', description: 'magpie → trae-cn Kimi-K3.1-Pro（直连，可能限流）' },
+  { modelId: 'trae-cn/deepseek-v4.1-flash-1214-max', name: 'magpie · DeepSeek-V4.1-Flash-1214 Max (trae-cn)', description: 'magpie → trae-cn DeepSeek-V4.1-Flash-1214 Max' },
+];
+const ZCODE_MODEL_LIST = [
+  { modelId: 'zcode-default', name: 'ZCode 默认模型 (magpie 默认)', description: 'Use the model configured in ZCode desktop / magpie default' },
+  ...MAGPIE_MODELS,
+];
+const KNOWN_MODELS = new Set(ZCODE_MODEL_LIST.map((m) => m.modelId));
+
+// 串行化「临时切模型 → 跑 CLI → 恢复」过程，避免同一桥进程内并发会话互相覆盖 defaultModelSelection
+let modelSwitchQueue = Promise.resolve();
+function withModelSelection(modelId, fn) {
+  const target = modelId && modelId !== 'zcode-default' ? modelId : null;
+  if (!target) return fn();
+  const run = async () => {
+    let parsed = null;
+    let had = false;
+    let prev;
+    try {
+      parsed = JSON.parse(fs.readFileSync(PERSONAL_CONFIG, 'utf8'));
+      if (parsed && parsed.config) {
+        had = Object.prototype.hasOwnProperty.call(parsed.config, 'defaultModelSelection');
+        prev = parsed.config.defaultModelSelection;
+        parsed.config.defaultModelSelection = { providerId: 'magpie', modelId: target, options: { reasoningLevel: 'max' } };
+        fs.writeFileSync(PERSONAL_CONFIG, JSON.stringify(parsed, null, 2), 'utf8');
+      }
+    } catch (e) {
+      process.stderr.write(`[zcode-bridge] 写入 defaultModelSelection 失败(${target}): ${e?.message || e}\n`);
+    }
+    try {
+      return await fn();
+    } finally {
+      if (parsed && parsed.config) {
+        try {
+          const cur = JSON.parse(fs.readFileSync(PERSONAL_CONFIG, 'utf8'));
+          if (cur && cur.config) {
+            if (had) cur.config.defaultModelSelection = prev;
+            else delete cur.config.defaultModelSelection;
+            fs.writeFileSync(PERSONAL_CONFIG, JSON.stringify(cur, null, 2), 'utf8');
+          }
+        } catch {}
+      }
+    }
+  };
+  const p = modelSwitchQueue.then(run, run);
+  modelSwitchQueue = p.catch(() => {});
+  return p;
+}
 
 const AVAILABLE_MODES = [
   { id: 'edit', name: 'Edit (自动改文件)', description: 'Auto-approve file edits; shell/risky commands stay guarded' },
@@ -56,7 +113,7 @@ function extractPromptText(prompt) {
 }
 
 function runTurn(session, promptText) {
-  return new Promise((resolve) => {
+  return withModelSelection(session.modelId, () => new Promise((resolve) => {
     const args = [
       ZCODE_CJS,
       '--prompt', promptText,
@@ -77,6 +134,7 @@ function runTurn(session, promptText) {
       env: {
         ...process.env,
         ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: BUILTIN_CONFIG,
+        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: PERSONAL_CONFIG,
       },
     });
     session.child = child;
@@ -122,7 +180,7 @@ function runTurn(session, promptText) {
       const text = parsed?.response !== undefined ? String(parsed.response) : trimmed;
       resolve({ ok: true, text, raw: parsed });
     });
-  });
+  }));
 }
 
 async function handleRequest(msg) {
@@ -157,9 +215,7 @@ async function handleRequest(msg) {
           sessionId,
           models: {
             currentModelId: 'zcode-default',
-            availableModels: [
-              { modelId: 'zcode-default', name: 'ZCode 默认模型 (GLM)', description: 'Use the model configured in ZCode desktop' },
-            ],
+            availableModels: ZCODE_MODEL_LIST,
           },
           modes: { currentModeId: modeId, availableModes: AVAILABLE_MODES },
         });
@@ -169,7 +225,13 @@ async function handleRequest(msg) {
       case 'session/set_model':
       case 'session/setModel': {
         const s = sessions.get(params?.sessionId);
-        if (s) s.modelId = params?.modelId ?? s.modelId;
+        if (s) {
+          let raw = String(params?.modelId ?? params?.model ?? s.modelId ?? 'zcode-default');
+          if (raw.startsWith('zcode/') && raw.length > 'zcode/'.length) raw = raw.slice('zcode/'.length);
+          if (raw === 'zcode-default' || KNOWN_MODELS.has(raw)) s.modelId = raw;
+          else if (raw.includes('/')) s.modelId = raw; // 允许透传任意 magpie provider/model
+          else s.modelId = 'zcode-default';
+        }
         reply(id, {});
         break;
       }

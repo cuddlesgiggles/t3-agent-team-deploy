@@ -102,6 +102,29 @@ function resolveTier(tier, allowRestricted = false) {
   return j;
 }
 
+// 解析某档位全部可用候选（按降级链顺序），供同档失败时换下一个候选继续本阶段
+function listTierCandidates(tier, allowRestricted = false) {
+  const args = [TIER_HELPER, 'resolve', tier, '--json', '--all'];
+  if (allowRestricted) args.push('--allow-restricted');
+  const res = spawnSync(NODE_EXE, args, {
+    encoding: 'utf8',
+    timeout: 30000,
+    env: { ...process.env, T3CODE_HOME: T3_HOME, T3_HOME },
+    windowsHide: true,
+  });
+  const out = (res.stdout || '').trim();
+  if (res.status === 0 && out) {
+    try {
+      const line = out.split(/\r?\n/).filter(Boolean).pop();
+      const j = JSON.parse(line);
+      const list = Array.isArray(j) ? j : (Array.isArray(j?.candidates) ? j.candidates : []);
+      if (list.length) return list;
+    } catch {}
+  }
+  // 兼容旧版 t3-model-tier（不支持 --all）：退化为单一解析
+  return [resolveTier(tier, allowRestricted)];
+}
+
 // 启动某个已接入 Provider 的 ACP 桥接器（按其 settings.json 的 commandPath/commandArgs）
 function spawnProvider(instanceId) {
   const settings = readSettings();
@@ -336,6 +359,73 @@ function failStage(session, label, e) {
   return 'end_turn';
 }
 
+// 识别「桥接器把错误当正常文本返回」的软失败（如 scnet 402 余额不足、TeleAgent 超时、ZCode 执行失败等），
+// 否则 team 流程会把错误文本当成规划结果继续进入 M 执行
+function detectSoftError(text) {
+  const t = String(text || '').trim();
+  if (!t) return '模型返回空内容';
+  if (/^\[[^\]\n]{0,60}(失败|错误|超时|异常|中断|不可用|未登录|未授权)[^\]\n]*\]/m.test(t)) return '桥接器返回错误文本：' + (t.match(/^\[[^\]\n]{0,60}\]/m) || [''])[0];
+  if (t.length < 1200 && /SCNet 账户余额不足|Insufficient Balance|模型调用失败|请求超时|Authentication required|您的积分已耗尽|quota_exceeded|rate_limit_error|模型接口原始返回/i.test(t)) {
+    return '桥接器返回错误文本：' + t.split(/\r?\n/).find((l) => l.trim()).slice(0, 120);
+  }
+  return null;
+}
+
+// 在某一档位上按候选链依次尝试：某个候选断联/报错/返回空内容时，换同档下一个候选继续本阶段；全部失败才抛出
+async function runTierWithFallback({ label, tier, text, cwd, session, allowRestricted = false, headerPrefix = '\n\n' }) {
+  if (session.aborted) throw new Error('cancelled');
+  let candidates;
+  try {
+    candidates = listTierCandidates(tier, allowRestricted);
+  } catch (e) {
+    sendTextChunk(session.id, `${headerPrefix}── ${label} ──\n[无法解析 ${tier} 档：${e.message}]\n`);
+    throw e;
+  }
+  if (!candidates.length) {
+    const err = new Error(`没有可用的 ${tier} 档候选`);
+    sendTextChunk(session.id, `${headerPrefix}── ${label} ──\n[${err.message}]\n`);
+    throw err;
+  }
+  const failures = [];
+  for (let i = 0; i < candidates.length; i++) {
+    if (session.aborted) throw new Error('cancelled');
+    const c = candidates[i];
+    const name = dispModel(c.instanceId, c.model);
+    const restrictedNote = c.risk === 'R' ? ' · R 类仅纯前端' : '';
+    const retryNote = i === 0 ? '' : `（第 ${i + 1}/${candidates.length} 候选，同档重试）`;
+    sendTextChunk(session.id, `${headerPrefix}── ${label} · ${name}${restrictedNote}${retryNote} ──\n`);
+    let out = '';
+    try {
+      const r = await runOnTier({
+        tier,
+        text,
+        cwd,
+        onChunk: (chunk) => { out += chunk; sendTextChunk(session.id, chunk); },
+        session,
+        allowRestricted,
+        explicitResolved: c,
+      });
+      if (r.cancelled) throw new Error('cancelled');
+      const softErr = detectSoftError(out);
+      if (softErr) throw new Error(softErr);
+      if (i > 0) sendTextChunk(session.id, `\n[${label} 已由同档候选 ${name} 接续完成]\n`);
+      return out.trim();
+    } catch (e) {
+      if (session.aborted || String(e?.message) === 'cancelled') throw new Error('cancelled');
+      const msg = e?.message || String(e);
+      failures.push(`${name}: ${msg}`);
+      logErr(`${label} candidate ${name} failed: ${msg}`);
+      const next = candidates[i + 1];
+      if (next) {
+        sendTextChunk(session.id, `\n\n[${label} · ${name} 断联/失败] ${msg}\n[换同档下一个候选：${dispModel(next.instanceId, next.model)} 继续 ${label}]\n`);
+      } else {
+        sendTextChunk(session.id, `\n\n[${label} · ${name} 断联/失败] ${msg}\n`);
+      }
+    }
+  }
+  throw new Error(`${tier} 档全部 ${candidates.length} 个候选均失败：${failures.join('；')}`);
+}
+
 async function handlePrompt(session, text) {
   const cwd = session.cwd || process.cwd();
   const modelId = session.modelId || 'team';
@@ -385,8 +475,16 @@ async function handlePrompt(session, text) {
       sendTextChunk(session.id, '\n[L-restricted：允许降级链末尾 zhipu/GLM-5.3-Flash、phanthy/Phai-A1（R 类，仅纯前端，单账号不并发，人工在场）]\n');
     }
     try {
-      const r = await runOnTier({ tier, text, cwd, onChunk: (c) => sendTextChunk(session.id, c), session, allowRestricted });
-      return r.cancelled ? 'cancelled' : 'end_turn';
+      await runTierWithFallback({
+        label: `${tier} 档`,
+        tier,
+        text,
+        cwd,
+        session,
+        allowRestricted,
+        headerPrefix: '\n',
+      });
+      return session.aborted ? 'cancelled' : 'end_turn';
     } catch (e) {
       return failStage(session, `${tier} 档路由`, e);
     }
@@ -398,28 +496,15 @@ async function handlePrompt(session, text) {
     sendTextChunk(session.id, '[TEAM_ROUTER_ALLOW_RESTRICTED=1：全流程各阶段允许 R 类（zhipu/phanthy）作为降级链末尾兜底（仅纯前端）]\n');
   }
   const stages = [];
-  const runStage = async (label, tier, brief) => {
-    if (session.aborted) throw new Error('cancelled');
-    let resolvedInfo = null;
-    try { resolvedInfo = resolveTier(tier, allowRestricted); } catch (e) {
-      sendTextChunk(session.id, `\n\n── ${label} ──\n[无法解析 ${tier} 档：${e.message}]\n`);
-      throw e;
-    }
-    const restrictedNote = resolvedInfo.risk === 'R' ? ' · R 类仅纯前端' : '';
-    sendTextChunk(session.id, `\n\n── ${label} · ${dispModel(resolvedInfo.instanceId, resolvedInfo.model)}${restrictedNote} ──\n`);
-    let out = '';
-    const r = await runOnTier({
-      tier,
-      text: brief,
-      cwd,
-      onChunk: (c) => { out += c; sendTextChunk(session.id, c); },
-      session,
-      allowRestricted,
-      explicitResolved: resolvedInfo,
-    });
-    if (r.cancelled) throw new Error('cancelled');
-    return out.trim();
-  };
+  const runStage = async (label, tier, brief) => runTierWithFallback({
+    label,
+    tier,
+    text: brief,
+    cwd,
+    session,
+    allowRestricted,
+    headerPrefix: '\n\n',
+  });
 
   try {
     const plan = await runStage('1/4 S 规划', 'S', PLAN_BRIEF(text));

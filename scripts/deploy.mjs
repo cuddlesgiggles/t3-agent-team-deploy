@@ -54,7 +54,10 @@ const TIER_CHAINS = {
       { instanceId: 'scnet', model: 'DeepSeek-V4.1-Flash-261214', risk: 'A' },
       { instanceId: 'deveco', model: 'deveco/DeepSeek-V4.1-Flash-1214', risk: 'A' },
       { instanceId: 'teleagent', model: 'kimi-k3.1-pro-a', risk: 'A' },
-      { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
+      // zcode 改走 magpie 指定模型（Kimi-K3.1 → MiniMax-M4 → DeepSeek-V4.1-Flash-1214）
+      { instanceId: 'zcode', model: 'auto/kimi-k3.1-pro', risk: 'A' },
+      { instanceId: 'zcode', model: 'trae-cn/minimax-m4-max', risk: 'A' },
+      { instanceId: 'zcode', model: 'trae-cn/deepseek-v4.1-flash-1214', risk: 'A' },
       { instanceId: 'workbuddyai', model: 'kimi-k3.1-pro', risk: 'B' },
       { instanceId: 'workbuddyai', model: 'minimax-m4', risk: 'B' },
       { instanceId: 'workbuddyai', model: 'deepseek-v4.1-flash', risk: 'B' },

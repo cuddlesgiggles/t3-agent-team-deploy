@@ -48,7 +48,10 @@ export const TIER_CHAINS = {
       { instanceId: 'scnet', model: 'DeepSeek-V4.1-Flash-261214', risk: 'A' },
       { instanceId: 'deveco', model: 'deveco/DeepSeek-V4.1-Flash-1214', risk: 'A' },
       { instanceId: 'teleagent', model: 'kimi-k3.1-pro-a', risk: 'A' },
-      { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
+      // zcode 通道改走 magpie 指定模型：Kimi-K3.1（auto 路由）→ MiniMax-M4（trae-cn）→ DeepSeek-V4.1-Flash-1214（trae-cn）
+      { instanceId: 'zcode', model: 'auto/kimi-k3.1-pro', risk: 'A' },
+      { instanceId: 'zcode', model: 'trae-cn/minimax-m4-max', risk: 'A' },
+      { instanceId: 'zcode', model: 'trae-cn/deepseek-v4.1-flash-1214', risk: 'A' },
       // B 类受限客户端兜底（同一组模型家族，按 Provider 分组）
       { instanceId: 'workbuddyai', model: 'kimi-k3.1-pro', risk: 'B' },
       { instanceId: 'workbuddyai', model: 'minimax-m4', risk: 'B' },
@@ -177,6 +180,36 @@ function pickAnyModel(state, allowRestricted = false, skip = new Set(), quotaBlo
   return null;
 }
 
+// 列出某档位当前所有可用候选（按降级链顺序），供 team-router 在某个候选断联/失败时换同档下一个候选重试
+export function resolveTierCandidates(tier, flags = {}, state = loadProviderState()) {
+  if (flags.provider && flags.model) return [{ instanceId: flags.provider, model: flags.model, risk: '?', reason: '手动指定' }];
+  const t = TIER_CHAINS[String(tier || '').toUpperCase()];
+  if (!t) throw new Error(`未知档位 ${tier}，可选 S / M / L`);
+  const pending = flags.__pending instanceof Map ? flags.__pending : null;
+  const quotaOn = Boolean(quotaMod) && !flags['ignore-quota'] && !flags['no-quota'];
+  const quotaBlocked = (id) => {
+    if (!quotaOn) return null;
+    try {
+      const extra = pending ? (pending.get(id) || 0) : 0;
+      const q = quotaMod.checkQuota(id, { extra });
+      return q.allowed ? null : q.reason;
+    } catch { return null; }
+  };
+  const out = [];
+  for (const c of t.chain) {
+    if (c.restricted && !flags['allow-restricted']) continue;
+    const s = candidateStatus(c, state);
+    if (!s.ok) continue;
+    if (quotaBlocked(c.instanceId)) continue;
+    out.push({ instanceId: c.instanceId, model: c.model, risk: c.risk, reason: s.reason });
+  }
+  if (!out.length) {
+    const any = pickAnyModel(state, Boolean(flags['allow-restricted']), new Set(), quotaBlocked);
+    if (any) out.push({ ...any });
+  }
+  return out;
+}
+
 export function resolveTier(tier, flags = {}, state = loadProviderState()) {
   if (flags.provider && flags.model) return { instanceId: flags.provider, model: flags.model, risk: '?', reason: '手动指定' };
   const t = TIER_CHAINS[String(tier || '').toUpperCase()];
@@ -303,6 +336,12 @@ function plan(flags) {
 }
 
 function resolveCmd(tier, flags) {
+  if (flags.all) {
+    const candidates = resolveTierCandidates(tier, flags);
+    if (flags.json) console.log(JSON.stringify({ tier: String(tier || '').toUpperCase(), candidates }));
+    else for (const c of candidates) console.log(`${disp(c)}  [risk ${c.risk}] (${c.reason})`);
+    return;
+  }
   const r = resolveTier(tier, flags);
   if (flags.json) console.log(JSON.stringify(r));
   else console.log(disp(r));
