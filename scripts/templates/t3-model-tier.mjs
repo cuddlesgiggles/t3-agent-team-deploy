@@ -62,6 +62,7 @@ export const TIER_CHAINS = {
       { instanceId: 'workbuddyai', model: 'deepseek-v4.1-flash', risk: 'B' },
       { instanceId: 'workbuddy', model: 'deepseek-v4.1-flash', risk: 'B' },
       { instanceId: 'raccoon', model: 'sn-deepseek-v4-1-flash-1214', risk: 'B' },
+      { instanceId: 'zhipu', model: 'GLM-5.3-Flash', risk: 'R', restricted: true },
     ],
   },
   L: {
