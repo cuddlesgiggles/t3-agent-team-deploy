@@ -7,17 +7,24 @@
 //   - phanthy     : 显式指定 phanthy（R 类桌面 UI 桥，仅纯前端任务：单账号/不并发/人工在场）
 //   - zhipu       : 显式指定智谱清言（R 类桌面 UI 桥，CDP 驱动官方桌面端，仅纯前端任务）
 // 显式开关：环境变量 TEAM_ROUTER_ALLOW_RESTRICTED=1 时，team 全流程各阶段解析也允许 R 类兜底（默认关闭）。
-// 依赖：<T3_HOME>/userdata/settings.json 里的 providerInstances、<T3_DIR>/tools/t3-model-tier.mjs resolve。
+// 配额守卫：每次调用前用 tools/t3-quota.mjs 检查该 Provider 的请求次数上限，调用前记账；超限则报错/由链自动降级；
+//           TEAM_ROUTER_IGNORE_QUOTA=1 可临时绕过。解析阶段由 t3-model-tier.mjs resolve 自动跳过超限 Provider。
+// 依赖：<T3_HOME>/userdata/settings.json 里的 providerInstances、<T3_DIR>/tools/t3-model-tier.mjs resolve、<T3_DIR>/tools/t3-quota.mjs。
 // 只写 JSON-RPC 到 stdout；诊断信息一律写 stderr。
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 const T3_HOME = process.env.T3CODE_HOME || '{{T3_HOME_FWD}}';
 const T3_DIR = '{{T3_DIR}}';
 const NODE_EXE = process.env.TEAM_ROUTER_NODE || '{{NODE_EXE_FWD}}';
 const SETTINGS_PATH = path.join(T3_HOME, 'userdata', 'settings.json');
 const TIER_HELPER = path.join(T3_DIR, 'tools', 't3-model-tier.mjs');
+const QUOTA_HELPER = path.join(T3_DIR, 'tools', 't3-quota.mjs');
+let quotaMod = null;
+try { quotaMod = await import(pathToFileURL(QUOTA_HELPER).href); } catch { quotaMod = null; }
+const IGNORE_QUOTA_ENV = process.env.TEAM_ROUTER_IGNORE_QUOTA === '1';
 const STAGE_TIMEOUT_MS = Number(process.env.TEAM_ROUTER_STAGE_TIMEOUT_MS || 20 * 60 * 1000);
 const INIT_TIMEOUT_MS = Number(process.env.TEAM_ROUTER_INIT_TIMEOUT_MS || 45000);
 const ALLOW_RESTRICTED_ENV = process.env.TEAM_ROUTER_ALLOW_RESTRICTED === '1';
@@ -194,6 +201,17 @@ function killChild(child) {
 async function runOnTier({ tier, text, cwd, onChunk, session, allowRestricted = false, explicitResolved = null }) {
   const resolved = explicitResolved || resolveTier(tier, allowRestricted);
   const { instanceId, model } = resolved;
+  if (quotaMod && !IGNORE_QUOTA_ENV) {
+    try {
+      const q = quotaMod.checkQuota(instanceId);
+      if (!q.allowed) {
+        throw new Error(`${instanceId} ${q.reason}；查看 t3-quota.mjs show，或调高 <T3_HOME>/quota/limits.json`);
+      }
+    } catch (e) {
+      if (String(e.message).includes('已达请求上限')) throw e;
+      logErr('quota check skipped:', e.message);
+    }
+  }
   logErr(`tier ${tier} -> ${instanceId}/${model}${resolved.risk === 'R' ? ' (R restricted)' : ''}`);
   const child = spawnProvider(instanceId);
   session.child = child;
@@ -219,6 +237,10 @@ async function runOnTier({ tier, text, cwd, onChunk, session, allowRestricted = 
       try { await withTimeout(client.request('session/set_model', { sessionId: sid, modelId: model }), 15000, 'set_model'); } catch {}
     }
     if (session.aborted) return { cancelled: true, instanceId, model };
+    if (quotaMod && !IGNORE_QUOTA_ENV) {
+      try { quotaMod.recordRequest(instanceId, { model, tier, source: 'team-router' }); }
+      catch (e) { logErr('quota record failed:', e.message); }
+    }
     const res = await withTimeout(
       client.request('session/prompt', { sessionId: sid, prompt: [{ type: 'text', text }] }),
       STAGE_TIMEOUT_MS,
@@ -301,6 +323,16 @@ const SUMMARY_BRIEF = (task, plan, exec, review) => [
 
 const sessions = new Map();
 
+// 单档/显式通道失败（含配额超限）时，把原因以文本形式回给当前线程，而不是让 JSON-RPC 直接报错
+function failStage(session, label, e) {
+  if (session.aborted || String(e?.message) === 'cancelled') {
+    sendTextChunk(session.id, '\n\n[已取消]\n');
+    return 'cancelled';
+  }
+  sendTextChunk(session.id, `\n\n[${label} 中断] ${e?.message || String(e)}\n`);
+  return 'end_turn';
+}
+
 async function handlePrompt(session, text) {
   const cwd = session.cwd || process.cwd();
   const modelId = session.modelId || 'team';
@@ -309,29 +341,37 @@ async function handlePrompt(session, text) {
   // 显式指定 phanthy（R 类桌面 UI 桥，仅纯前端任务）
   if (modelId === 'phanthy') {
     sendTextChunk(session.id, `\n── phanthy · PhanthyWork 桌面 UI 桥 (${PHANTHY_MODEL}) · R 类仅纯前端 ──\n`);
-    const r = await runOnTier({
-      tier: 'phanthy',
-      text,
-      cwd,
-      onChunk: (c) => sendTextChunk(session.id, c),
-      session,
-      explicitResolved: { instanceId: 'phanthy', model: PHANTHY_MODEL, risk: 'R' },
-    });
-    return r.cancelled ? 'cancelled' : 'end_turn';
+    try {
+      const r = await runOnTier({
+        tier: 'phanthy',
+        text,
+        cwd,
+        onChunk: (c) => sendTextChunk(session.id, c),
+        session,
+        explicitResolved: { instanceId: 'phanthy', model: PHANTHY_MODEL, risk: 'R' },
+      });
+      return r.cancelled ? 'cancelled' : 'end_turn';
+    } catch (e) {
+      return failStage(session, 'phanthy', e);
+    }
   }
 
   // 显式指定智谱清言（R 类桌面 UI 桥，CDP 驱动官方桌面端，仅纯前端任务）
   if (modelId === 'zhipu') {
     sendTextChunk(session.id, `\n── zhipu · 智谱清言桌面 UI 桥 (${ZHIPU_MODEL}) · R 类仅纯前端 ──\n`);
-    const r = await runOnTier({
-      tier: 'zhipu',
-      text,
-      cwd,
-      onChunk: (c) => sendTextChunk(session.id, c),
-      session,
-      explicitResolved: { instanceId: 'zhipu', model: ZHIPU_MODEL, risk: 'R' },
-    });
-    return r.cancelled ? 'cancelled' : 'end_turn';
+    try {
+      const r = await runOnTier({
+        tier: 'zhipu',
+        text,
+        cwd,
+        onChunk: (c) => sendTextChunk(session.id, c),
+        session,
+        explicitResolved: { instanceId: 'zhipu', model: ZHIPU_MODEL, risk: 'R' },
+      });
+      return r.cancelled ? 'cancelled' : 'end_turn';
+    } catch (e) {
+      return failStage(session, 'zhipu', e);
+    }
   }
 
   if (modelId !== 'team') {
@@ -341,8 +381,12 @@ async function handlePrompt(session, text) {
     if (allowRestricted) {
       sendTextChunk(session.id, '\n[L-restricted：允许降级链末尾 zhipu/GLM-5.3-Flash、phanthy/Phai-A1（R 类，仅纯前端，单账号不并发，人工在场）]\n');
     }
-    const r = await runOnTier({ tier, text, cwd, onChunk: (c) => sendTextChunk(session.id, c), session, allowRestricted });
-    return r.cancelled ? 'cancelled' : 'end_turn';
+    try {
+      const r = await runOnTier({ tier, text, cwd, onChunk: (c) => sendTextChunk(session.id, c), session, allowRestricted });
+      return r.cancelled ? 'cancelled' : 'end_turn';
+    } catch (e) {
+      return failStage(session, `${tier} 档路由`, e);
+    }
   }
 
   // 多 Agent 全流程：S 规划 -> M 执行 -> S 复核 -> L 汇总
@@ -368,6 +412,7 @@ async function handlePrompt(session, text) {
       onChunk: (c) => { out += c; sendTextChunk(session.id, c); },
       session,
       allowRestricted,
+      explicitResolved: resolvedInfo,
     });
     if (r.cancelled) throw new Error('cancelled');
     return out.trim();

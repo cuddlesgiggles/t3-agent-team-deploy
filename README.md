@@ -15,6 +15,7 @@
 | 3 | **缺省 Agent 降级链** | S/M/L 三档各有一条候选链，缺谁自动换下一个（官方直连优先 → 受限客户端兜底 → 第三方中转按缓存跳过）；部署时按本机可用 Provider 自动回填默认/兜底/文本生成模型 |
 | 4 | **模型分级 durable workflows** | 写入 `home/workflows/tiered-delivery.ts`（S 规划 → M 执行 → S 复核 → L 汇总）与 `quick-task.ts`（L 档单步），配 `tools/t3-model-tier.mjs` 做档位解析、线程切档、上下文压缩 |
 | 4.5 | **模型选择器直选 Agent Team（本机 + 远端执行机）** | 自动接入路由 Provider `team`（`bridges/team-router-acp.mjs`）：在 T3 模型选择器里直接选 `team`（全流程 S→M→S→L）、`S`/`M`/`L`（单档自动降级路由）、`L-restricted`（L 档允许 R 类 `zhipu`/`phanthy` 兜底）、`phanthy` / `zhipu`（显式 R 类纯前端 UI 桥）；`TEAM_ROUTER_ALLOW_RESTRICTED=1` 可让全流程也允许 R 类兜底。每台电脑（含远端执行机）部署后都有 |
+| 4.6 | **配额上限（按请求次数）** | `tools/t3-quota.mjs` + `home/quota/limits.json`：给每个 Provider 设日/周/月请求上限；Agent Team 路由与工作流解析档位时自动跳过超限 Provider 并降级到链上下一个，全链超限则明确报错；每次调用自动记账（`ledger.json`），`show` 查看用量 |
 | 5 | **多机协作** | 基于 Tailscale + `t3 environment link`：列出远端环境、按主控机搭建任务、远端成果走 Git 分支回流；技能内置「搭任务前先确认主控机」硬性流程 |
 | 6 | **风控与委派边界** | 区分 A 官方直连 / B 受限客户端 / C 第三方中转 / R 桌面 UI 桥；受限客户端只做纯前端任务委派（不并发、不多开、不批量、不高频、单账号、人工在场） |
 
@@ -77,15 +78,31 @@ node "<解压目录>\scripts\deploy.mjs" --install-missing --launch --verify
 - **解析命令**：`node <T3_DIR>/tools/t3-model-tier.mjs show | plan | resolve <S|M|L>`；`use <档> <threadId>` 切档；`compact <threadId>` 压缩前切 L 档；`workflow tiered-delivery|quick-task "<project>" "<task>"` 自动带入解析后的模型。
 - **缺失安排**：缺 `doubao` → M/L 档由 `teleagent → scnet → zcode` 兜住；缺 `teleagent` → `scnet → zcode → 受限客户端`；缺 `phanthy` / `zhipu` → 不做纯前端 UI 委派；只剩受限客户端 → 只接纯前端任务，编码/测试改人工或补接官方通道。
 
+## 配额上限（按请求次数）
+
+给每个 Provider 设请求次数上限，防止单个 Agent 烧光额度；仅在 **Agent Team 路由 + 分级工作流** 生效（模型选择器直选单个 Provider 不经过守卫）。
+
+```bash
+node E:\T3Code\tools\t3-quota.mjs show                                   # 今日/本周/本月用量与上限
+node E:\T3Code\tools\t3-quota.mjs set teleagent --daily 50 --weekly 300  # 设上限（0=不限）
+node E:\T3Code\tools\t3-quota.mjs reset all                              # 清零账本
+```
+
+- 配置：`home/quota/limits.json`（`daily` / `weekly`（周一起）/ `monthly`，`0`=不限；`default` 作缺省，`providers.<id>` 单独覆盖）；账本 `home/quota/ledger.json` 按天分桶。
+- 超限的 Provider 在解析档位（`resolve` / `plan` / `show` / `use` / `compact` / `workflow`）时自动跳过并降级到链上下一个；整条链全部超限则报错提示调高上限或加 `--ignore-quota`。
+- 路由每次真正调用 Provider 记 1 次；`workflow` 启动成功后按阶段预记（`tiered-delivery` 4 次、`quick-task` 1 次）。
+- 临时绕过：`--ignore-quota`，或路由进程设 `TEAM_ROUTER_IGNORE_QUOTA=1`。
+- 局限：C 端账号无公开积分余额接口，这里统计的是请求次数而非真实积分；工作流按阶段预记，不随重试回退。
+
 ## 部署产物
 
 ```
 T3_DIR/
 ├── app/ runtime/node.exe bin/t3.cmd      T3 桌面端、统一 Node 运行时、T3 CLI
-├── home/                                  T3CODE_HOME（settings.json、caches、workflows/）
+├── home/                                  T3CODE_HOME（settings.json、caches、workflows/、quota/limits.json+ledger.json）
 ├── bridges/                               zcode / teleagent / scnet / team-router 桥，phanthy-ui-acp.py，zhipu-ui-acp.mjs，登录助手
 ├── providers/                             各启动器、CodeBuddy 二进制、TeleAgent 内核、隔离 profiles
-├── tools/                                 launch-t3-clean.mjs、t3-model-tier.mjs
+├── tools/                                 launch-t3-clean.mjs、t3-model-tier.mjs、t3-quota.mjs
 ├── Login-*.cmd / Start-T3-Clean.cmd       登录与干净启动脚本
 └── 多Agent使用说明.txt                     自动生成（含 Provider、登录、命令、技能、主控机、风控、缺省层级）
 ```

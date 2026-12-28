@@ -129,6 +129,21 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 - **模型选择器直选路由（Provider `team`，本机与远端执行机都有）**：`bridges/team-router-acp.mjs` 作为 ACP Provider 接入，T3 新建线程的模型选择器里直接选它即可——`team` = 全流程（S 规划 → M 执行 → S 复核 → L 汇总，四步依次调降级链解析出的本机可用 Provider，流式输出各阶段），`S`/`M`/`L` = 单档路由（解析后代理到对应 Provider 的 ACP 桥接器），`L-restricted` = L 档但允许降级链末尾 `zhipu/GLM-5.3-Flash`、`phanthy/Phai-A1`（R 类）兜底，`phanthy` = 显式走 PhanthyWork 桌面 UI 桥，`zhipu` = 显式走智谱清言桌面 UI 桥（均仅纯前端任务：单账号、不并发、人工在场）。`team` 全流程默认不含受限项；如需 R 类参与兜底，显式设环境变量 `TEAM_ROUTER_ALLOW_RESTRICTED=1`。解析逻辑复用 `t3-model-tier.mjs resolve <档> [--allow-restricted] --json`，不另写一套；路由本身不产生 T3 子线程，全部输出在当前线程里。部署脚本始终渲染并接入 `team`（`entries.team`）。**远端执行机**：`deploy.mjs` 会把 team 一起渲染/接入（`bridges/team-router-acp.mjs` 内路径按该机 `T3_DIR/T3_HOME/NODE_EXE` 渲染）；部署后在主控机 T3 界面切到远端环境 → 新建线程 → 模型选择器选「Agent Team (路由)」，路由在该远端本机解析它自己的降级链并执行。
 - 压缩上下文用**线程当前模型**：先 `compact` 把线程切到 L 档，压缩完再 `use` 切回。
 
+## 配额上限（按请求次数）
+
+给每个 Provider 设「请求次数上限」，防止某个 Agent 把额度烧光；**仅在 Agent Team 路由（`team`/`S`/`M`/`L`/`L-restricted`/`phanthy`/`zhipu`）与分级工作流（`tiered-delivery`/`quick-task`）生效**——在模型选择器里直选单个 Provider 的调用不经过守卫。
+
+- 配置：`<T3_HOME>/quota/limits.json`（`daily` / `weekly`（周一起）/ `monthly`，`0` 或缺省 = 不限；`default` 作缺省、`providers.<id>` 单独覆盖）。首次部署由 `deploy.mjs` 自动生成（全部为 0）。
+- 账本：`<T3_HOME>/quota/ledger.json`（按天分桶，保留约 400 天，文件锁 + 原子写，路由与工作流可同时写）。
+- 命令：`node <T3_DIR>/tools/t3-quota.mjs show | check <provider> | record <provider> | set <provider> --daily N [--weekly N] [--monthly N] | reset [<provider>|all] | path`。
+- 行为：
+  - 解析档位（`t3-model-tier.mjs resolve` / `plan` / `show` / `use` / `compact` / `workflow`）时**自动跳过已达上限的 Provider**，降级到链上下一个候选（`skipped` 里写明 `已达请求上限（今日 x/y）`）；链外兜底 `pickAnyModel` 同样跳过超限项。
+  - 整条链全部超限 → 明确报错（提示调高 `limits.json` 或 `--ignore-quota`），不会静默继续烧额度。
+  - `team` 路由每次真正向 Provider 发 `session/prompt` 前记账 1 次（`team` 全流程记 4 次：S/M/S/L 各 1）；`workflow` 子命令在 `t3 workflow start` 成功后按阶段预记（`tiered-delivery` 记 4 次、`quick-task` 记 1 次；启动前用 `pending` 占位避免同档两次解析都选中已满的 Provider）。
+  - 超限时单档/显式通道会在当前线程输出 `[xxx 中断] xxx 已达请求上限（今日 x/y）…`，而不是让 JSON-RPC 直接报错；`team` 全流程则在该阶段报 `[无法解析 X 档：…已达请求上限…]` 并中断。
+  - 临时绕过：`t3-model-tier.mjs ... --ignore-quota`；路由进程设环境变量 `TEAM_ROUTER_IGNORE_QUOTA=1`。
+- 局限：C 端账号（豆包 / WorkBuddy / WorkBuddy AI / 小浣熊 / 智谱清言 等）没有公开的积分余额接口，这里统计的是**请求次数**，不是真实积分；如需按积分控制，按各平台积分规则换算成次数上限即可。工作流记账按「阶段数」预记，不随重试/失败回退。
+
 ## 缺省 Agent 的应对层级（缺谁换谁）
 
 不同电脑装的 Agent 不一样，必须按「层级链 + 能力降级」工作，不能假设某个 Provider 一定存在。
@@ -220,5 +235,5 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 
 - `scripts/deploy.mjs`：一键检测 + 安装 + 配置 + 校验 + 冒烟测试主程序（全固定盘扫描 Agent 安装目录；按缺省层级链解析并回填默认/兜底/文本生成模型；`多Agent使用说明.txt` 自动生成第八节缺省层级）。
 - `scripts/extract-teleagent-key.py`：从 TeleAgent `Local State` 通过 Windows DPAPI 提取 OSCrypt AES 密钥（写 `.oscrypt-key`，不打印密钥/令牌明文）。
-- `scripts/templates/`：桥接器与启动器模板（`team-router-acp.mjs`、`zcode-acp.mjs`、`teleagent-acp.mjs`、`scnet-acp.mjs`、`codebuddy-edition-launcher.mjs`、`codebuddy-edition-login.mjs`、`dsh-acp-launcher.mjs`、`raccoon-acp-launcher.mjs`、`antigravity-acp-launcher.mjs`、`phanthy-acp-launcher.mjs`、`phanthy-ui-acp.py`、`zhipu-ui-acp.mjs`、`grok-acp-launcher.mjs`、`launch-t3-clean.mjs`、`t3-model-tier.mjs`、`tiered-delivery.ts`、`quick-task.ts`、`Login-*.cmd.tpl`、`Start-T3-Clean.cmd.tpl`）。占位符：`{{ANTIGRAVITY_AGY_EXE}}`、`{{PHANTHY_EXE}}`、`{{PHANTHY_APP_EXE_WIN}}`、`{{PYTHON_EXE}}`、`{{GROK_EXE}}`、`{{GROK_HOME}}`、`{{SCNET_APP_EXE}}`、`{{ZHIPU_APP_EXE_FWD}}`、`{{ZHIPU_APP_EXE_WIN}}`、`{{ZHIPU_USER_DATA_FWD}}`、`{{APPDATA_FWD}}`、`{{T3_CLI_EXE_FWD}}`、`{{T3_HOME_FWD}}`、`{{NODE_EXE_FWD}}` 及对应 `_WIN` 版本。
+- `scripts/templates/`：桥接器与启动器模板（`team-router-acp.mjs`、`zcode-acp.mjs`、`teleagent-acp.mjs`、`scnet-acp.mjs`、`codebuddy-edition-launcher.mjs`、`codebuddy-edition-login.mjs`、`dsh-acp-launcher.mjs`、`raccoon-acp-launcher.mjs`、`antigravity-acp-launcher.mjs`、`phanthy-acp-launcher.mjs`、`phanthy-ui-acp.py`、`zhipu-ui-acp.mjs`、`grok-acp-launcher.mjs`、`launch-t3-clean.mjs`、`t3-model-tier.mjs`、`t3-quota.mjs`、`tiered-delivery.ts`、`quick-task.ts`、`Login-*.cmd.tpl`、`Start-T3-Clean.cmd.tpl`）。占位符：`{{ANTIGRAVITY_AGY_EXE}}`、`{{PHANTHY_EXE}}`、`{{PHANTHY_APP_EXE_WIN}}`、`{{PYTHON_EXE}}`、`{{GROK_EXE}}`、`{{GROK_HOME}}`、`{{SCNET_APP_EXE}}`、`{{ZHIPU_APP_EXE_FWD}}`、`{{ZHIPU_APP_EXE_WIN}}`、`{{ZHIPU_USER_DATA_FWD}}`、`{{APPDATA_FWD}}`、`{{T3_CLI_EXE_FWD}}`、`{{T3_HOME_FWD}}`、`{{NODE_EXE_FWD}}` 及对应 `_WIN` 版本。
 - `assets/workbuddy-cn-product.json`、`assets/workbuddy-ai-product.json`：WorkBuddy 双版本产品端点快照，用于锁定站点与模型。

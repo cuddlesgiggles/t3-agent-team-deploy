@@ -15,18 +15,28 @@
 //   - claudeAgent 已退出队伍（没有 opus 的第三方中转）；magpie 网关模型只在 zcode 内考虑（zcode-default 背后走 magpie）。
 //   - 受限项（B/R）排在官方通道之后；R 类（zhipu 智谱清言 / phanthy）需显式加 --allow-restricted 才会被自动选中。
 //   - 上下文压缩（含空闲压缩/手动压缩）使用线程当前模型；compact 会先把线程切到 L 档，压缩完成后再恢复。
+//   - 配额（按请求次数）：<T3_HOME>/quota/limits.json + ledger.json（由 tools/t3-quota.mjs 管理）；
+//     解析档位时自动跳过已达上限的 Provider（跳过原因记在 skipped 里），全链超限则报错；
+//     需要临时绕过可加 --ignore-quota。workflow 子命令会在启动成功后按阶段预记请求次数。
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 const T3_EXE = process.env.T3_EXE || '{{T3_CLI_EXE_FWD}}';
 const T3_HOME = process.env.T3_HOME || '{{T3_HOME_FWD}}';
+const T3_DIR = '{{T3_DIR}}';
 const SETTINGS = path.join(T3_HOME, 'userdata', 'settings.json');
 const CACHE_DIR = path.join(T3_HOME, 'caches');
+const QUOTA_HELPER = path.join(T3_DIR, 'tools', 't3-quota.mjs');
+let quotaMod = null;
+try { quotaMod = await import(pathToFileURL(QUOTA_HELPER).href); } catch { quotaMod = null; }
 const BUILTIN_PROVIDERS = new Set(['claudeAgent', 'codex']);
 // 已退出队伍的 Provider：不再参与分档，即使有缓存也不选
 const RETIRED_PROVIDERS = new Set(['claudeAgent']);
+// 路由类 Provider（team 本身是 Agent Team 路由，不是真实模型通道）：不参与分档，也不作兜底
+const ROUTER_PROVIDERS = new Set(['team']);
 
 export const TIER_CHAINS = {
   S: {
@@ -96,6 +106,7 @@ function loadProviderState() {
   const ids = new Set([...Object.keys(inst), ...BUILTIN_PROVIDERS]);
   const state = {};
   for (const id of ids) {
+    if (ROUTER_PROVIDERS.has(id)) continue;
     const entry = inst[id];
     const enabled = BUILTIN_PROVIDERS.has(id) ? (entry ? entry.enabled !== false : true) : Boolean(entry && entry.enabled !== false);
     const st = { id, present: Boolean(entry) || BUILTIN_PROVIDERS.has(id), enabled, status: 'unknown', models: null, defaultModel: null };
@@ -135,11 +146,15 @@ function candidateStatus(c, state) {
 // 兜底：链上全不可用时，从任意可用 Provider 里挑一个（优先默认模型 / 非数组型 slug）
 // 桌面 UI 桥（zhipu、phanthy，R 类）永远不自动选中，除非显式 --allow-restricted。
 const RESTRICTED_PROVIDERS = new Set(['zhipu', 'phanthy']);
-function pickAnyModel(state, allowRestricted = false, skip = new Set()) {
+function pickAnyModel(state, allowRestricted = false, skip = new Set(), quotaBlocked = null) {
   for (const p of Object.values(state)) {
-    if (!p.enabled || skip.has(p.id) || RETIRED_PROVIDERS.has(p.id)) continue;
+    if (!p.enabled || skip.has(p.id) || RETIRED_PROVIDERS.has(p.id) || ROUTER_PROVIDERS.has(p.id)) continue;
     if (!allowRestricted && RESTRICTED_PROVIDERS.has(p.id)) continue;
     if (p.status && p.status !== 'unknown' && p.status !== 'ready') continue;
+    if (quotaBlocked) {
+      const qr = quotaBlocked(p.id);
+      if (qr) continue;
+    }
     const cands = p.models ? [...p.models.keys()].filter((k) => !k.startsWith('[')) : [];
     const model = p.defaultModel && !String(p.defaultModel).startsWith('[') ? p.defaultModel : cands[0];
     if (model) return { instanceId: p.id, model, risk: RESTRICTED_PROVIDERS.has(p.id) ? 'R' : '?', reason: '兜底(链外可用 Provider)', fallback: true };
@@ -152,14 +167,36 @@ export function resolveTier(tier, flags = {}, state = loadProviderState()) {
   const t = TIER_CHAINS[String(tier || '').toUpperCase()];
   if (!t) throw new Error(`未知档位 ${tier}，可选 S / M / L`);
   const skipped = [];
+  const pending = flags.__pending instanceof Map ? flags.__pending : null;
+  const quotaOn = Boolean(quotaMod) && !flags['ignore-quota'] && !flags['no-quota'];
+  let quotaSkipped = 0;
+  const quotaBlocked = (id) => {
+    if (!quotaOn) return null;
+    try {
+      const extra = pending ? (pending.get(id) || 0) : 0;
+      const q = quotaMod.checkQuota(id, { extra });
+      return q.allowed ? null : q.reason;
+    } catch {
+      return null; // 配额模块异常时放行，不影响主流程
+    }
+  };
   for (const c of t.chain) {
     if (c.restricted && !flags['allow-restricted']) { skipped.push(`${c.instanceId}:受限项未允许`); continue; }
     const s = candidateStatus(c, state);
-    if (s.ok) return { instanceId: c.instanceId, model: c.model, risk: c.risk, reason: s.reason, skipped };
-    skipped.push(`${c.instanceId}:${s.reason}`);
+    if (!s.ok) { skipped.push(`${c.instanceId}:${s.reason}`); continue; }
+    const qr = quotaBlocked(c.instanceId);
+    if (qr) { skipped.push(`${c.instanceId}:${qr}`); quotaSkipped++; continue; }
+    if (pending) pending.set(c.instanceId, (pending.get(c.instanceId) || 0) + 1);
+    return { instanceId: c.instanceId, model: c.model, risk: c.risk, reason: s.reason, skipped };
   }
-  const any = pickAnyModel(state, Boolean(flags['allow-restricted']));
-  if (any) return { ...any, skipped };
+  const any = pickAnyModel(state, Boolean(flags['allow-restricted']), new Set(), quotaBlocked);
+  if (any) {
+    if (pending) pending.set(any.instanceId, (pending.get(any.instanceId) || 0) + 1);
+    return { ...any, skipped };
+  }
+  if (quotaSkipped > 0) {
+    throw new Error('本机可用 Provider 均已达到请求上限（见 t3-quota.mjs show；可调高 <T3_HOME>/quota/limits.json，或加 --ignore-quota 临时绕过）');
+  }
   throw new Error('本机没有可用模型：请至少接入并登录一个 Provider（或先启动 T3 让缓存刷新）');
 }
 
@@ -183,8 +220,15 @@ function show() {
     console.log(`  ${k} ${t.label}`);
     for (const c of t.chain) {
       const st = candidateStatus(c, state);
-      const mark = st.ok ? '✓' : '✗';
-      const note = st.ok ? (res && res.instanceId === c.instanceId && res.model === c.model ? '<= 本机当前解析' : '') : st.reason;
+      let q = null;
+      try { q = quotaMod ? quotaMod.checkQuota(c.instanceId) : null; } catch {}
+      const overQuota = Boolean(st.ok && q && !q.allowed);
+      const mark = !st.ok ? '✗' : (overQuota ? '⛔' : '✓');
+      const note = !st.ok
+        ? st.reason
+        : (overQuota
+          ? q.reason
+          : (res && res.instanceId === c.instanceId && res.model === c.model ? '<= 本机当前解析' : ''));
       console.log(`    ${mark} ${c.instanceId}/${c.model}  [${c.risk}${c.restricted ? ',仅 --allow-restricted' : ''}]  ${note}`);
     }
     console.log(`    => 解析结果: ${res ? fmt(res) : '无'}`);
@@ -204,6 +248,20 @@ function show() {
     console.log('  用法：T3 新建线程 → 模型选择器选「Agent Team (路由)」→ team(全流程 S→M→S→L) / S / M / L(单档路由) / L-restricted(R 类兜底) / phanthy / zhipu(显式 R 类纯前端)');
   } catch {
     console.log('\nAgent Team 路由 Provider (team): 未探测（启动 T3 后自动生成 caches/team.json；deploy.mjs 会自动渲染并接入）');
+  }
+  if (quotaMod) {
+    try {
+      const rows = quotaMod.listUsage().filter((r) => r.limited || r.today > 0 || r.week > 0 || r.month > 0);
+      console.log(`\n配额（按请求次数，仅路由+工作流生效；limits: ${quotaMod.limitsPath()}）:`);
+      if (!rows.length) console.log('  尚未设置任何上限（全部不限）');
+      for (const r of rows) {
+        const c = (u, l) => (l > 0 ? `${u}/${l}` : `${u}/-`);
+        console.log(`  ${r.provider.padEnd(11)} 今日 ${c(r.today, r.limit.daily).padEnd(9)} 本周 ${c(r.week, r.limit.weekly).padEnd(9)} 本月 ${c(r.month, r.limit.monthly).padEnd(9)} ${r.status}`);
+      }
+      console.log('  管理：node ' + path.join(T3_DIR, 'tools', 't3-quota.mjs') + ' show|set <provider> --daily N|reset');
+    } catch (e) {
+      console.log('\n配额模块读取失败:', e.message);
+    }
   }
   const wfDir = path.join(T3_HOME, 'workflows');
   let files = [];
@@ -256,14 +314,27 @@ function compact(threadId, flags) {
 function startWorkflow(workflow, project, task, flags) {
   if (!workflow || !project || !task) throw new Error('用法: workflow <tiered-delivery|quick-task> <projectPath> <task> [--model <instanceId/model>]');
   const input = { project, task };
+  const pending = new Map();
+  const pickFlags = { ...flags, __pending: pending };
+  const used = []; // 本次工作流预计消耗的请求（启动成功后逐条记账）
+  const record = (modelStr, tier) => {
+    const idx = String(modelStr || '').indexOf('/');
+    if (idx <= 0) return;
+    used.push({ provider: modelStr.slice(0, idx), model: modelStr.slice(idx + 1), tier });
+  };
+  const pick = (tier) => {
+    const r = resolveTier(tier, pickFlags);
+    used.push({ provider: r.instanceId, model: r.model, tier });
+    return fmt(r);
+  };
   if (workflow === 'quick-task') {
-    if (flags.model) input.model = flags.model;
-    else input.model = fmt(resolveTier('L', flags));
+    if (flags.model) { input.model = flags.model; record(flags.model, 'L'); }
+    else input.model = pick('L');
     console.log('quick-task 模型:', input.model);
   } else {
     const assign = (field, tier) => {
-      if (flags.model && (!flags.tier || field === tierField(flags.tier))) { input[field] = flags.model; return; }
-      input[field] = fmt(resolveTier(tier, flags));
+      if (flags.model && (!flags.tier || field === tierField(flags.tier))) { input[field] = flags.model; record(flags.model, tier); return; }
+      input[field] = pick(tier);
     };
     assign('planModel', 'S');
     assign('executeModel', 'M');
@@ -273,7 +344,23 @@ function startWorkflow(workflow, project, task, flags) {
   }
   const key = `${workflow}-${Date.now()}`;
   console.log(`启动工作流 ${workflow}（key=${key}）…`);
-  runT3(['workflow', 'start', workflow, '--base-dir', T3_HOME, '--key', key, '--input', JSON.stringify(input), '--json']);
+  const res = runT3(['workflow', 'start', workflow, '--base-dir', T3_HOME, '--key', key, '--input', JSON.stringify(input), '--json']);
+  if (res.error) throw new Error(`无法启动 t3 workflow start: ${res.error.message}`);
+  if (res.status !== 0) throw new Error(`t3 workflow start 退出码 ${res.status}（配额未记账；请检查 T3 服务是否在运行、项目路径是否存在）`);
+  if (quotaMod && !flags['ignore-quota'] && !flags['no-quota']) {
+    const tally = new Map();
+    for (const u of used) {
+      try {
+        quotaMod.recordRequest(u.provider, { model: u.model, tier: u.tier, source: 'workflow:' + workflow });
+        tally.set(u.provider, (tally.get(u.provider) || 0) + 1);
+      } catch (e) {
+        console.warn(`配额记账失败（${u.provider}）: ${e.message}`);
+      }
+    }
+    if (tally.size) {
+      console.log('已记入配额账本:', [...tally.entries()].map(([p, n]) => `${p} +${n}`).join('，'));
+    }
+  }
 }
 
 function tierField(t) {

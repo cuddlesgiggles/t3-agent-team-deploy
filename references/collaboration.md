@@ -134,6 +134,7 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 - `settings.json` 键：`defaultModelSelection`、`fallbackModelSelection`、`textGenerationModelSelection`、`backgroundCompactionEnabled`、`idleCompaction`、`workflowsEnabled`。
 - 压缩上下文使用线程当前模型：`compact` 先把线程切到 L 档，压缩后再 `use` 切回。
 - 模型 slug 随账号/版本变化，先 `show` 核对；工作流内 `TIERS` 可改；解析结果可作 `--input` 里的 `planModel/executeModel/reviewModel/summaryModel` 覆盖值。
+- 配额：解析档位时会跳过已达请求上限（按请求次数）的 Provider 并降级到链上下一个，详见第 8 节；临时绕过加 `--ignore-quota`。
 
 ### 4.4 模型选择器直选路由（Provider `team`）
 
@@ -145,6 +146,7 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
   - `phanthy`：显式指定 phanthy（R 类桌面 UI 桥，`Phai-A1`），仅纯前端任务：单账号、不并发、不多开、人工在场、出现风控立即停；
   - `zhipu`：显式指定智谱清言（R 类桌面 UI 桥，`GLM-5.3-Flash`，CDP 驱动官方桌面端），仅纯前端任务：单账号、不并发、不多开、人工在场、出现风控立即停；
   - 全流程的显式开关：环境变量 `TEAM_ROUTER_ALLOW_RESTRICTED=1` 时，`team` 的每个阶段解析都允许 R 类（`zhipu`/`phanthy`）兜底（默认关闭，只走 A/B 类）。
+  - 配额：每次路由阶段调用记 1 次请求（`team` 全流程 = 4 次）；超限的 Provider 自动降级，全链超限则本阶段输出 `[… 中断] 本机可用 Provider 均已达到请求上限…`；`TEAM_ROUTER_IGNORE_QUOTA=1` 可临时忽略配额（详见第 8 节）。
 - 路由桥内部调用 `t3-model-tier.mjs resolve <档> --json` 解析模型，再按 `settings.json` 的 `providerInstances[实例].config.commandPath/commandArgs` 启动对应 Provider 桥；不新建 T3 子线程，全部输出落在当前线程。
 - **远端执行机**：`deploy.mjs` 无条件渲染 `bridges/team-router-acp.mjs` 并写入 `entries.team`（模板里 `{{T3_DIR}}`/`{{T3_HOME_FWD}}`/`{{NODE_EXE_FWD}}` 按该机路径渲染），所以远端跑完部署/更新后模型选择器同样有「Agent Team (路由)」。远端任务直接在主控机 T3 界面切环境后选它即可；远端也可在 `多Agent使用说明.txt` / `t3-model-tier.mjs show` 里核对 `caches/team.json` 为 ready 且模型含 `team, S, M, L`。
 - 前置条件：T3 服务运行中；首次写入后 T3 会自动探测并生成 `caches/team.json`（status=ready，models: team, S, M, L, L-restricted, phanthy, zhipu）；若模型选择器没出现，重开新建线程对话框或重启 T3。
@@ -222,3 +224,45 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 - 只有 `need login` 的才引导用户：说明「哪一项 + 为什么复用不到 + 双击哪个 `Login-*.cmd`」，不替用户扫码、不填账号密码。
 - 登录后让用户重启 T3（或等热探测）再核对 `caches/<id>.json` 的 `status`；仍失败先查代理/余额/账号状态，不要反复让用户重登。
 - 换机器/迁移时同样先复用：把本机已有登录态当默认前提，禁止一上来就要求全量重新登录。
+
+## 8. 配额上限（按请求次数，仅 Agent Team 路由 + 工作流生效）
+
+### 8.1 口径与边界
+
+- **按请求次数**统计（不是 token / 积分）：每次「路由阶段调用」或「工作流阶段启动」记 1 次；`team` 全流程一次 = 4 次（S 规划、M 执行、S 复核、L 汇总各 1 次）。
+- **只拦截**：`team` 路由 Provider 的 7 个模型（`team` / `S` / `M` / `L` / `L-restricted` / `phanthy` / `zhipu`）与 `t3-model-tier.mjs workflow ...` 启动的工作流（含 `--model` 手填）。
+- **不拦截**：在 T3 模型选择器里直选单个 Provider（teleagent / scnet / zcode …）的对话；这些不记账、不拦截（T3 本身无配额能力，只有 `usageAccess` 展示）。
+- 时间窗口按**本机本地时间**：日 = 自然日，周 = 周一起算，月 = 自然月。
+
+### 8.2 配置与账本
+
+| 文件 | 作用 |
+|---|---|
+| `<T3_HOME>/quota/limits.json` | `default` + `providers.<id>` 各 `{daily, weekly, monthly}`，`0` = 不限。`getLimit` 取 `providers.<id>.<k>`，缺省才回落到 `default.<k>` —— **注意 `providers.<id>` 里的 `0` 会覆盖 `default`**，想用 `default` 统一设限就不要在 `providers` 里留 `0` |
+| `<T3_HOME>/quota/ledger.json` | `{version:1, days:{"YYYY-MM-DD":{provider:{count,lastAt,lastModel,lastTier,lastSource}}}}`，保留约 400 天；跨进程锁 `ledger.lock`（`wx` 独占 + 25ms 轮询 ≤4s + 10s 过期强删）+ tmp→rename 原子写 |
+
+### 8.3 命令
+
+```bash
+node <T3_DIR>/tools/t3-quota.mjs show [--json]                  # 全部 Provider 今日/本周/本月用量与状态
+node <T3_DIR>/tools/t3-quota.mjs check <provider> [--json]      # 单 Provider 校验；超限 exit 1
+node <T3_DIR>/tools/t3-quota.mjs set <provider> --daily N [--weekly N] [--monthly N]
+node <T3_DIR>/tools/t3-quota.mjs reset [<provider>|all]         # 清空账本（不改 limits）
+node <T3_DIR>/tools/t3-quota.mjs record <provider> [--model m] [--tier S|M|L] [--source s]
+node <T3_DIR>/tools/t3-quota.mjs path | init
+```
+
+### 8.4 超限时的行为
+
+- **档位解析自动降级**：`t3-model-tier.mjs resolve/plan/use/compact/workflow` 与 `team-router-acp.mjs` 解析档位时，链上超限的 Provider 记 `⛔` 并跳到链上下一个；`resolve --json` 的 `skipped` 里带 `teleagent:已达请求上限（今日 2/2）`。
+- **一次工作流内占位（pending）**：`tiered-delivery` 四步在启动前统一解析，`planModel`/`reviewModel` 同为 S 档，靠 `flags.__pending` 累计占位，避免同一 Provider 被选中 3 次却只有 2 次额度；启动失败不记账。
+- **全链超限**：`resolve` exit 1，报「本机可用 Provider 均已达到请求上限…」；`team` 路由输出 `[S 档路由 中断] …` 并正常结束（`end_turn`），不会拉起子桥。
+- **记账时机**：路由侧在 `session/new` + `set_model` 成功后、`session/prompt` 前记账；工作流侧在 `t3 workflow start` 退出码 0 后按解析结果逐条记账（`source: 'workflow:<name>'`）。
+- **临时绕过**：`t3-model-tier.mjs ... --ignore-quota`（或 `--no-quota`）；路由侧环境变量 `TEAM_ROUTER_IGNORE_QUOTA=1`。
+- **`t3-model-tier.mjs show`** 会多出一段「配额（按请求次数，仅路由+工作流生效）」，列出有上限或有调用的 Provider，未设任何上限时显示「尚未设置任何上限（全部不限）」。
+
+### 8.5 局限
+
+- 直选单 Provider 的对话、子 Agent 在 T3 内自发派生（若有）不经过路由/工作流，不计账不拦截。
+- 账本是本机文件，不跨机同步（`DESKTOP-EE71UU7` / `ZhuanZ` 各自独立 `limits.json` / `ledger.json`）。
+- 记账发生在调用发起前，若上游随后报错（余额不足/限流/网络）仍计 1 次；如需修正用 `reset` 或手动改 `ledger.json`。

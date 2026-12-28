@@ -1177,6 +1177,28 @@ async function main() {
     if (!isFile(dst)) writeRendered(wf, dst, vars);
   }
   writeRendered('t3-model-tier.mjs', path.join(T3_DIR, 'tools', 't3-model-tier.mjs'), vars);
+  writeRendered('t3-quota.mjs', path.join(T3_DIR, 'tools', 't3-quota.mjs'), vars);
+  // 配额（按请求次数）上限配置：不存在才创建，已有配置不覆盖
+  if (!args.dryRun) {
+    try {
+      const quotaDir = path.join(T3_HOME, 'quota');
+      const limitsFile = path.join(quotaDir, 'limits.json');
+      ensureDir(quotaDir);
+      if (!isFile(limitsFile)) {
+        const providers = {};
+        for (const id of ALL_PROVIDERS) providers[id] = { daily: 0, weekly: 0, monthly: 0 };
+        const doc = {
+          _readme: '按请求次数限制每个 Provider 的调用：daily=每日、weekly=每周(周一起)、monthly=每月上限；0 表示不限。仅 Agent Team 路由与工作流生效（模型选择器直选单个 Provider 不经过守卫）。改完即时生效。',
+          default: { daily: 0, weekly: 0, monthly: 0 },
+          providers,
+        };
+        fs.writeFileSync(limitsFile, JSON.stringify(doc, null, 2), 'utf8');
+        summary.written.push(limitsFile);
+      }
+    } catch (e) {
+      addWarning('配额 limits.json 初始化失败: ' + e.message);
+    }
+  }
 
   // product snapshots for WorkBuddy editions
   if (detected.workbuddy || detected.workbuddyai) {
@@ -1364,6 +1386,7 @@ async function main() {
     lines.push('------------------------------------------------------------');
     lines.push('  - 定义文件：' + path.join(T3_HOME, 'workflows', 'tiered-delivery.ts') + '、quick-task.ts（T3 启动/热加载时注册）');
     lines.push('  - 助手脚本：node ' + path.join(T3_DIR, 'tools', 't3-model-tier.mjs') + ' show|plan|resolve|use|compact|workflow');
+    lines.push('  - 配额（按请求次数，仅 Agent Team 路由 + 工作流生效）：node ' + path.join(T3_DIR, 'tools', 't3-quota.mjs') + ' show | set <provider> --daily N [--weekly N] [--monthly N] | reset [provider|all]；配置 ' + path.join(T3_HOME, 'quota', 'limits.json') + '（0=不限）。超限的 Provider 在解析档位时自动跳过并降级到链上下一个；全链超限报错，可加 --ignore-quota 临时绕过（路由侧 TEAM_ROUTER_IGNORE_QUOTA=1）。');
     lines.push('  - 模型选择器直选路由：Provider「Agent Team (路由)」(id: team) 提供 7 个模型——team（全流程 S 规划→M 执行→S 复核→L 汇总）、S、M、L（单档路由，按降级链自动解析本机可用 Provider）、L-restricted（L 档末尾允许 R 类 zhipu/phanthy 兜底）、phanthy（显式走 PhanthyWork 桌面 UI 桥，R 类仅纯前端）、zhipu（显式走智谱清言桌面 UI 桥，R 类仅纯前端）；在 T3 新建线程的模型选择器里直接选即可。team 全流程默认不含受限项，可设环境变量 TEAM_ROUTER_ALLOW_RESTRICTED=1 允许 R 类兜底。');
     lines.push('  - 默认/兜底/文本生成模型由「缺省层级链」按本机实际可用的 Provider 自动填入 settings.json（见第八节）；已配置但本机缺失的会自动换下一个。');
     lines.push('  - 建议 settings.json 全局键（缺省时自动补）：');
