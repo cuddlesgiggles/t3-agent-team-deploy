@@ -38,6 +38,7 @@ const DISPLAY_NAMES = {
   phanthy: 'PhanthyWork (Phanthy)',
   scnet: 'SCnet (超算互联网)',
   grok: 'Grok (xAI Build)',
+  team: 'Agent Team (路由)',
 };
 
 // ---- 缺省 Agent 层级（降级链）：某台电脑缺某个 Agent 时，按链自动换下一个 ----
@@ -1069,6 +1070,7 @@ async function main() {
     PYTHON_EXE: detected.phanthy && detected.phanthy.python ? toFwd(detected.phanthy.python) : '',
     T3_CLI_EXE_FWD: cliExe ? toFwd(cliExe) : toFwd(path.join(T3_DIR, 'bin', 't3.cmd')),
     T3_HOME_FWD: toFwd(T3_HOME),
+    NODE_EXE_FWD: toFwd(nodeExe),
     GROK_EXE: detected.grok ? toFwd(detected.grok.exe) : '',
     GROK_EXE_WIN: detected.grok ? toWin(detected.grok.exe) : '',
     GROK_HOME: detected.grok ? toFwd(detected.grok.grokHome) : '',
@@ -1077,6 +1079,8 @@ async function main() {
   };
 
   // bridges & launchers
+  // Agent Team 路由 Provider：出现在 T3 模型选择器里（team 全流程 / S / M / L 单档路由）
+  writeRendered('team-router-acp.mjs', path.join(T3_DIR, 'bridges', 'team-router-acp.mjs'), vars);
   if (detected.zcode) writeRendered('zcode-acp.mjs', path.join(T3_DIR, 'bridges', 'zcode-acp.mjs'), vars);
   if (detected.teleagent) writeRendered('teleagent-acp.mjs', path.join(T3_DIR, 'bridges', 'teleagent-acp.mjs'), vars);
   if (detected.workbuddy || detected.workbuddyai) {
@@ -1159,6 +1163,8 @@ async function main() {
   }
   if (detected.scnet) entries.scnet = mkEntry('scnet', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'scnet-acp.mjs')]));
   if (detected.grok) entries.grok = mkEntry('grok', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs')]));
+  // Agent Team 路由 Provider（不依赖检测，始终接入；运行时按降级链解析可用 Provider）
+  entries.team = mkEntry('team', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'team-router-acp.mjs')]));
 
   const settingsPath = path.join(T3_HOME, 'userdata', 'settings.json');
   let settings = {};
@@ -1229,6 +1235,9 @@ async function main() {
       const note = id === 'deveco' ? '【已接入但默认停用，需要时改 enabled=true】' : '【已启用】';
       lines.push(`${idx++}. ${DISPLAY_NAMES[id]}  —— Provider ID: ${id}  ${note}`);
     }
+    if (entries.team) {
+      lines.push(`${idx++}. ${DISPLAY_NAMES.team}  —— Provider ID: team  【已启用·路由】在 T3 模型选择器里直接选：team=全流程(S→M→S→L)，S/M/L=单档自动降级路由`);
+    }
     lines.push('');
     lines.push('二、登录态复用与首次登录 / 账号说明');
     lines.push('------------------------------------------------------------');
@@ -1278,6 +1287,7 @@ async function main() {
     lines.push('------------------------------------------------------------');
     lines.push('  - 定义文件：' + path.join(T3_HOME, 'workflows', 'tiered-delivery.ts') + '、quick-task.ts（T3 启动/热加载时注册）');
     lines.push('  - 助手脚本：node ' + path.join(T3_DIR, 'tools', 't3-model-tier.mjs') + ' show|plan|resolve|use|compact|workflow');
+    lines.push('  - 模型选择器直选路由：Provider「Agent Team (路由)」(id: team) 提供 4 个模型——team（全流程 S 规划→M 执行→S 复核→L 汇总）、S、M、L（单档路由，按降级链自动解析本机可用 Provider）；在 T3 新建线程的模型选择器里直接选即可。');
     lines.push('  - 默认/兜底/文本生成模型由「缺省层级链」按本机实际可用的 Provider 自动填入 settings.json（见第八节）；已配置但本机缺失的会自动换下一个。');
     lines.push('  - 建议 settings.json 全局键（缺省时自动补）：');
     lines.push('      "defaultModelSelection": { "instanceId": "<M 档链首选>", "model": "<对应 model>" }');

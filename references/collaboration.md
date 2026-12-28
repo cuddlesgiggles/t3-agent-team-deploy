@@ -134,6 +134,15 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
 - 压缩上下文使用线程当前模型：`compact` 先把线程切到 L 档，压缩后再 `use` 切回。
 - 模型 slug 随账号/版本变化，先 `show` 核对；工作流内 `TIERS` 可改；解析结果可作 `--input` 里的 `planModel/executeModel/reviewModel/summaryModel` 覆盖值。
 
+### 4.4 模型选择器直选路由（Provider `team`）
+
+- 部署脚本会渲染 `bridges/team-router-acp.mjs` 并在 `settings.json` 写入 Provider `team`（显示名「Agent Team (路由)」）。
+- 在 T3 新建线程的**模型选择器**里直接选：
+  - `team`：多 Agent 全流程（1/4 S 规划 → 2/4 M 执行 → 3/4 S 复核 → 4/4 L 汇总），每步实时流式输出阶段标题与模型；
+  - `S` / `M` / `L`：单档路由，按降级链解析本机可用 Provider 后代理到其 ACP 桥接器。
+- 路由桥内部调用 `t3-model-tier.mjs resolve <档> --json` 解析模型，再按 `settings.json` 的 `providerInstances[实例].config.commandPath/commandArgs` 启动对应 Provider 桥；不新建 T3 子线程，全部输出落在当前线程。
+- 前置条件：T3 服务运行中；首次写入后 T3 会自动探测并生成 `caches/team.json`（status=ready，models: team, S, M, L）；若模型选择器没出现，重开新建线程对话框或重启 T3。
+
 ## 5. 风控与纯前端任务委派边界
 
 ### 5.1 分级

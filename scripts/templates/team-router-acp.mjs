@@ -1,0 +1,462 @@
+#!/usr/bin/env node
+// Agent Team Router <-> ACP v1 stdio bridge for T3 Code
+// 作用：让 T3 的「模型选择器」里直接出现一个 Agent Team 路由 Provider（id: team）。
+//   - team : 多 Agent 全流程（S 规划 -> M 执行 -> S 复核 -> L 汇总），四步依次调用降级链解析出的本机可用模型
+//   - S/M/L: 单档路由，按降级链解析后直接代理到对应 Provider 的 ACP 桥接器
+// 依赖：<T3_HOME>/userdata/settings.json 里的 providerInstances、<T3_DIR>/tools/t3-model-tier.mjs resolve。
+// 只写 JSON-RPC 到 stdout；诊断信息一律写 stderr。
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+
+const T3_HOME = process.env.T3CODE_HOME || '{{T3_HOME_FWD}}';
+const T3_DIR = '{{T3_DIR}}';
+const NODE_EXE = process.env.TEAM_ROUTER_NODE || '{{NODE_EXE_FWD}}';
+const SETTINGS_PATH = path.join(T3_HOME, 'userdata', 'settings.json');
+const TIER_HELPER = path.join(T3_DIR, 'tools', 't3-model-tier.mjs');
+const STAGE_TIMEOUT_MS = Number(process.env.TEAM_ROUTER_STAGE_TIMEOUT_MS || 20 * 60 * 1000);
+const INIT_TIMEOUT_MS = Number(process.env.TEAM_ROUTER_INIT_TIMEOUT_MS || 45000);
+
+const MODELS = [
+  { modelId: 'team', name: 'Agent Team 全流程 (S→M→S→L)', description: 'S 规划 → M 执行 → S 复核 → L 汇总，自动按降级链选模型' },
+  { modelId: 'S', name: 'Agent Team · S 档 (规划/复核)', description: '按降级链解析到本机可用的最强模型' },
+  { modelId: 'M', name: 'Agent Team · M 档 (执行/编码)', description: '按降级链解析到本机可用的中等模型' },
+  { modelId: 'L', name: 'Agent Team · L 档 (低耗/压缩)', description: '按降级链解析到本机可用的低耗模型' },
+];
+const MODEL_IDS = new Set(MODELS.map((m) => m.modelId));
+
+function logErr(...args) {
+  try { process.stderr.write('[team-router-acp] ' + args.map(String).join(' ') + '\n'); } catch {}
+}
+
+function writeMsg(obj) {
+  try { process.stdout.write(JSON.stringify(obj) + '\n'); } catch {}
+}
+function reply(id, result) {
+  writeMsg({ jsonrpc: '2.0', id, result });
+}
+function replyError(id, code, message) {
+  writeMsg({ jsonrpc: '2.0', id, error: { code, message } });
+}
+function notifySessionUpdate(sessionId, update) {
+  writeMsg({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } });
+}
+function sendTextChunk(sessionId, text) {
+  if (!text) return;
+  notifySessionUpdate(sessionId, {
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text },
+  });
+}
+
+function extractPromptText(prompt) {
+  if (!Array.isArray(prompt)) return String(prompt ?? '');
+  const parts = [];
+  for (const block of prompt) {
+    if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text);
+    else if (block?.type === 'resource' && block.resource?.text) parts.push(block.resource.text);
+  }
+  return parts.join('\n\n').trim();
+}
+
+function readSettings() {
+  try { return JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8')); } catch { return {}; }
+}
+
+// 通过 t3-model-tier.mjs resolve 解析某档位在本机的可用 Provider/模型（单一事实来源）
+function resolveTier(tier) {
+  const res = spawnSync(NODE_EXE, [TIER_HELPER, 'resolve', tier, '--json'], {
+    encoding: 'utf8',
+    timeout: 30000,
+    env: { ...process.env, T3CODE_HOME: T3_HOME, T3_HOME },
+    windowsHide: true,
+  });
+  const out = (res.stdout || '').trim();
+  if (res.status !== 0 || !out) {
+    throw new Error((res.stderr || out || `resolve ${tier} 失败`).trim());
+  }
+  const line = out.split(/\r?\n/).filter(Boolean).pop();
+  const j = JSON.parse(line);
+  if (!j.instanceId || !j.model) throw new Error(`resolve ${tier} 返回无效: ${line}`);
+  return j;
+}
+
+// 启动某个已接入 Provider 的 ACP 桥接器（按其 settings.json 的 commandPath/commandArgs）
+function spawnProvider(instanceId) {
+  const settings = readSettings();
+  const inst = (settings.providerInstances || {})[instanceId];
+  if (!inst) throw new Error(`Provider ${instanceId} 未接入`);
+  if (inst.enabled === false) throw new Error(`Provider ${instanceId} 已停用`);
+  const cfg = inst.config || {};
+  const commandPath = cfg.commandPath;
+  const commandArgs = Array.isArray(cfg.commandArgs) ? cfg.commandArgs : [];
+  if (!commandPath) throw new Error(`Provider ${instanceId} 缺少 commandPath`);
+  const child = spawn(commandPath, commandArgs, {
+    cwd: process.cwd(),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+    env: { ...process.env, T3CODE_HOME: T3_HOME, T3_HOME },
+  });
+  return child;
+}
+
+// 最小 ACP 客户端：与某个 Provider 桥接器对话（JSON-RPC over stdio）
+function createAcpClient(child, onChunk) {
+  let buf = '';
+  let nextId = 1;
+  const pending = new Map();
+  let stderrTail = '';
+
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (d) => {
+    buf += d;
+    let idx;
+    while ((idx = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined)) {
+        const p = pending.get(msg.id);
+        if (!p) continue;
+        pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else p.resolve(msg.result);
+      } else if (msg.method === 'session/update') {
+        const u = msg.params?.update;
+        if (u?.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text' && u.content.text) {
+          onChunk(u.content.text);
+        }
+      }
+    }
+  });
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (d) => { stderrTail = (stderrTail + d).slice(-4000); });
+  child.on('error', (err) => {
+    for (const p of pending.values()) p.reject(err);
+    pending.clear();
+  });
+  child.on('exit', (code, signal) => {
+    for (const p of pending.values()) p.reject(new Error(`Provider 进程退出 code=${code} signal=${signal || ''} ${stderrTail.trim().slice(-300)}`));
+    pending.clear();
+  });
+
+  function request(method, params) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      try {
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      } catch (e) {
+        pending.delete(id);
+        reject(e);
+      }
+    });
+  }
+  return { request, stderr: () => stderrTail };
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const t = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} 超时（${Math.round(ms / 1000)}s）`)), ms);
+  });
+  return Promise.race([promise, t]).finally(() => clearTimeout(timer));
+}
+
+function killChild(child) {
+  if (!child || child.exitCode !== null) return;
+  try { child.kill(); } catch {}
+  try {
+    if (process.platform === 'win32' && child.pid) {
+      spawn('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
+    }
+  } catch {}
+}
+
+// 在某个档位对应的 Provider 上跑一轮对话，流式回调文本
+async function runOnTier({ tier, text, cwd, onChunk, session }) {
+  const resolved = resolveTier(tier);
+  const { instanceId, model } = resolved;
+  logErr(`tier ${tier} -> ${instanceId}/${model}`);
+  const child = spawnProvider(instanceId);
+  session.child = child;
+  const client = createAcpClient(child, onChunk);
+  try {
+    await withTimeout(
+      client.request('initialize', {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientInfo: { name: 'T3 Agent Team Router', version: '1.0.0' },
+      }),
+      INIT_TIMEOUT_MS,
+      `${instanceId} initialize`
+    );
+    const s = await withTimeout(
+      client.request('session/new', { cwd, mcpServers: [] }),
+      INIT_TIMEOUT_MS,
+      `${instanceId} session/new`
+    );
+    const sid = s?.sessionId;
+    if (!sid) throw new Error(`${instanceId} session/new 未返回 sessionId`);
+    if (model) {
+      try { await withTimeout(client.request('session/set_model', { sessionId: sid, modelId: model }), 15000, 'set_model'); } catch {}
+    }
+    if (session.aborted) return { cancelled: true, instanceId, model };
+    const res = await withTimeout(
+      client.request('session/prompt', { sessionId: sid, prompt: [{ type: 'text', text }] }),
+      STAGE_TIMEOUT_MS,
+      `${instanceId}/${model} 执行`
+    );
+    return { cancelled: session.aborted || res?.stopReason === 'cancelled', instanceId, model, stopReason: res?.stopReason };
+  } finally {
+    if (session.child === child) session.child = null;
+    killChild(child);
+  }
+}
+
+const PLAN_BRIEF = (task) => [
+  '你是本次任务的架构规划专家。请只做规划与设计，不要直接修改代码。',
+  '',
+  '## 用户需求',
+  task,
+  '',
+  '## 输出要求（中文，Markdown）',
+  '1. 目标与范围（含明确的非目标）',
+  '2. 现状核查：需要先读哪些文件/目录，关键结论',
+  '3. 分步实施计划：每步改什么文件、为什么、预期结果',
+  '4. 风险与回滚方案',
+  '5. 验收标准（可验证的检查项/命令）',
+  '',
+  '计划要具体到文件与函数级别，便于中等强度模型直接照做。',
+].join('\n');
+
+const EXEC_BRIEF = (task, plan) => [
+  '你是执行工程师。请严格按照下面的规划完成实现，不要擅自扩大范围。',
+  '',
+  '## 原始需求',
+  task,
+  '',
+  '## 规划（来自规划专家）',
+  plan,
+  '',
+  '## 执行要求',
+  '- 按规划逐步修改代码/文件，完成后自测（构建、类型检查或相关测试）。',
+  '- 若规划与现实冲突，做最小必要调整并在汇报中说明原因。',
+  '- 最后输出：改动文件清单、关键改动说明、验证结果、遗留问题。',
+].join('\n');
+
+const REVIEW_BRIEF = (task, plan, exec) => [
+  '你是严格的代码审查与验收专家。请复核执行结果是否真正满足需求与规划，不要重写全部实现。',
+  '',
+  '## 原始需求',
+  task,
+  '',
+  '## 规划',
+  plan,
+  '',
+  '## 执行汇报',
+  exec,
+  '',
+  '## 复核要求',
+  '1. 逐条对照规划与验收标准给出通过/不通过结论。',
+  '2. 指出真实缺陷、遗漏或风险（附文件与行号）；没有就明确说没有。',
+  '3. 如发现必须修复的问题，直接做最小修复并重新验证；否则不要改动。',
+  '4. 输出：结论（通过/需修复）、问题清单、已做的修复、验证结果。',
+].join('\n');
+
+const SUMMARY_BRIEF = (task, plan, exec, review) => [
+  '请用简洁中文输出本次交付的最终摘要，面向用户，不超过 12 行。',
+  '',
+  '## 需求',
+  task,
+  '',
+  '## 规划要点',
+  plan,
+  '',
+  '## 执行汇报',
+  exec,
+  '',
+  '## 复核结论',
+  review,
+  '',
+  '输出格式：完成内容 / 改动文件 / 验证结果 / 遗留问题（没有就写无）。',
+].join('\n');
+
+const sessions = new Map();
+
+async function handlePrompt(session, text) {
+  const cwd = session.cwd || process.cwd();
+  const modelId = session.modelId || 'team';
+  session.aborted = false;
+
+  if (modelId !== 'team') {
+    const tier = String(modelId).toUpperCase();
+    const r = await runOnTier({ tier, text, cwd, onChunk: (c) => sendTextChunk(session.id, c), session });
+    return r.cancelled ? 'cancelled' : 'end_turn';
+  }
+
+  // 多 Agent 全流程：S 规划 -> M 执行 -> S 复核 -> L 汇总
+  const stages = [];
+  const runStage = async (label, tier, brief) => {
+    if (session.aborted) throw new Error('cancelled');
+    let resolvedInfo = null;
+    try { resolvedInfo = resolveTier(tier); } catch (e) {
+      sendTextChunk(session.id, `\n\n── ${label} ──\n[无法解析 ${tier} 档：${e.message}]\n`);
+      throw e;
+    }
+    sendTextChunk(session.id, `\n\n── ${label} · ${resolvedInfo.instanceId}/${resolvedInfo.model} ──\n`);
+    let out = '';
+    const r = await runOnTier({
+      tier,
+      text: brief,
+      cwd,
+      onChunk: (c) => { out += c; sendTextChunk(session.id, c); },
+      session,
+    });
+    if (r.cancelled) throw new Error('cancelled');
+    return out.trim();
+  };
+
+  try {
+    const plan = await runStage('1/4 S 规划', 'S', PLAN_BRIEF(text));
+    stages.push(['plan', plan]);
+    const exec = await runStage('2/4 M 执行', 'M', EXEC_BRIEF(text, plan));
+    stages.push(['execute', exec]);
+    const review = await runStage('3/4 S 复核', 'S', REVIEW_BRIEF(text, plan, exec));
+    stages.push(['review', review]);
+    const summary = await runStage('4/4 L 汇总', 'L', SUMMARY_BRIEF(text, plan, exec, review));
+    stages.push(['summary', summary]);
+    sendTextChunk(session.id, '\n\n[Agent Team 全流程完成]\n');
+    return 'end_turn';
+  } catch (e) {
+    if (session.aborted || String(e.message) === 'cancelled') {
+      sendTextChunk(session.id, '\n\n[已取消]\n');
+      return 'cancelled';
+    }
+    sendTextChunk(session.id, `\n\n[Agent Team 全流程中断] ${e.message}\n`);
+    return 'end_turn';
+  }
+}
+
+async function handleRequest(msg) {
+  const { id, method, params } = msg;
+  try {
+    switch (method) {
+      case 'initialize':
+        reply(id, {
+          protocolVersion: 1,
+          agentInfo: { name: 'Agent Team Router', version: '1.0.0' },
+          agentCapabilities: {
+            loadSession: false,
+            promptCapabilities: { text: true, image: false, audio: false, embeddedContext: true },
+            mcpCapabilities: { http: false, sse: false },
+          },
+          authMethods: [],
+        });
+        break;
+
+      case 'session/new': {
+        const sessionId = 'team-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+        const session = {
+          id: sessionId,
+          cwd: params?.cwd || process.cwd(),
+          modelId: 'team',
+          aborted: false,
+          child: null,
+        };
+        sessions.set(sessionId, session);
+        reply(id, {
+          sessionId,
+          models: { currentModelId: 'team', availableModels: MODELS },
+          modes: { currentModeId: 'auto', availableModes: [{ id: 'auto', name: 'Auto (路由)' }] },
+        });
+        break;
+      }
+
+      case 'session/set_model':
+      case 'session/setModel': {
+        const s = sessions.get(params?.sessionId);
+        if (!s) { replyError(id, -32602, 'Unknown sessionId'); break; }
+        const raw = String(params?.modelId || params?.model || 'team');
+        const norm = raw.includes('/') ? raw.split('/').pop() : raw;
+        s.modelId = MODEL_IDS.has(norm) ? norm : (MODEL_IDS.has(norm.toUpperCase()) ? norm.toUpperCase() : 'team');
+        reply(id, {});
+        break;
+      }
+
+      case 'session/set_mode':
+      case 'session/setMode': {
+        reply(id, {});
+        break;
+      }
+
+      case 'session/set_config_option': {
+        reply(id, {});
+        break;
+      }
+
+      case 'session/prompt': {
+        const s = sessions.get(params?.sessionId);
+        if (!s) { replyError(id, -32602, 'Unknown sessionId'); break; }
+        const text = extractPromptText(params?.prompt);
+        if (!text) { replyError(id, -32602, 'Empty prompt'); break; }
+        if (s.busy) { replyError(id, -32600, 'Session is busy'); break; }
+        s.busy = true;
+        try {
+          const stopReason = await handlePrompt(s, text);
+          reply(id, { stopReason });
+        } finally {
+          s.busy = false;
+        }
+        break;
+      }
+
+      case 'session/close':
+      case 'session/delete': {
+        const s = sessions.get(params?.sessionId);
+        if (s) {
+          s.aborted = true;
+          killChild(s.child);
+          sessions.delete(s.id);
+        }
+        reply(id, {});
+        break;
+      }
+
+      default:
+        replyError(id, -32601, `Method not found: ${method}`);
+    }
+  } catch (err) {
+    logErr('request error', method, err?.stack || err?.message || String(err));
+    replyError(id, -32603, err?.message || String(err));
+  }
+}
+
+let buffer = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buffer += chunk;
+  let idx;
+  while ((idx = buffer.indexOf('\n')) !== -1) {
+    const line = buffer.slice(0, idx).trim();
+    buffer = buffer.slice(idx + 1);
+    if (!line) continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch { continue; }
+    if (msg.method === 'session/cancel') {
+      const sid = msg.params?.sessionId;
+      const s = sid && sessions.get(sid);
+      if (s) {
+        s.aborted = true;
+        killChild(s.child);
+      }
+      continue;
+    }
+    if (msg.id !== undefined && msg.method) handleRequest(msg);
+  }
+});
+
+process.on('uncaughtException', (e) => logErr('uncaught', e?.stack || String(e)));
+process.on('unhandledRejection', (e) => logErr('unhandled', e?.stack || String(e)));
