@@ -96,9 +96,9 @@ T3="E:\T3Code\bin\t3.cmd"
 
 | 档 | 用途 | 降级链（→ 顺序） |
 |---|---|---|
-| S | 规划、复杂问题、复核 | `scnet/Kimi-K3.1-Pro`(A) → `scnet/MiniMax-M4`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `deveco/DeepSeek-V4.1-Flash-1214`(A) → `teleagent/kimi-k3.1-pro-a`(A) → `zcode/auto/kimi-k3.1-pro`(A) → `zcode/trae-cn/minimax-m4-max`(A) → `zcode/trae-cn/deepseek-v4.1-flash-1214`(A) → `workbuddyai/kimi-k3.1-pro`(B) → `workbuddyai/minimax-m4`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/kimi-k3.1-pro`(B) → `workbuddy/minimax-m4`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `doubao/person-kimi-k3-1-pro-261111`(B) → `doubao/person-minimax-m4`(B) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `raccoon/sn-kimi-k3-1-pro`(B) → `raccoon/sn-minimax-m4`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) |
-| M | 执行、日常编码 | `teleagent/chat-pro`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `deveco/DeepSeek-V4.1-Flash-1214`(A) → `zcode/zcode-default`(A) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`) |
-| L | 简单问题、标题等文本生成、压缩上下文 | `teleagent/chat-nano`(A) → `scnet/GLM-5.3-Flash`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`) → `phanthy/Phai-A1`(R, 需 `--allow-restricted`) |
+| S | 规划、复杂问题、复核 | `deveco/DeepSeek-V4.1-Flash-1214`(A) → `teleagent/kimi-k3.1-pro-a`(A) → `zcode/auto/kimi-k3.1-pro`(A) → `zcode/trae-cn/minimax-m4-max`(A) → `zcode/trae-cn/deepseek-v4.1-flash-1214`(A) → `workbuddyai/kimi-k3.1-pro`(B) → `workbuddyai/minimax-m4`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/kimi-k3.1-pro`(B) → `workbuddy/minimax-m4`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `doubao/person-kimi-k3-1-pro-261111`(B) → `doubao/person-minimax-m4`(B) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `raccoon/sn-kimi-k3-1-pro`(B) → `raccoon/sn-minimax-m4`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) |
+| M | 执行、日常编码 | `teleagent/chat-pro`(A) → `deveco/DeepSeek-V4.1-Flash-1214`(A) → `zcode/zcode-default`(A) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) → `scnet/SCNet-Max`(A, 低优先级) → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`) |
+| L | 简单问题、标题等文本生成、压缩上下文 | `teleagent/chat-nano`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `scnet/SCNet-Max`(A, 低优先级) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`) → `phanthy/Phai-A1`(R, 需 `--allow-restricted`) |
 
 ### 4.1 解析规则（`t3-model-tier.mjs plan|resolve|show`）
 
@@ -266,3 +266,10 @@ node <T3_DIR>/tools/t3-quota.mjs path | init
 - 直选单 Provider 的对话、子 Agent 在 T3 内自发派生（若有）不经过路由/工作流，不计账不拦截。
 - 账本是本机文件，不跨机同步（`DESKTOP-EE71UU7` / `ZhuanZ` 各自独立 `limits.json` / `ledger.json`）。
 - 记账发生在调用发起前，若上游随后报错（余额不足/限流/网络）仍计 1 次；如需修正用 `reset` 或手动改 `ledger.json`。
+
+## 多机任务委派（t3-fleet.mjs）
+
+- `local`：主控机本地任务（duodao 一律走这里，只在本机 `t3 thread start`，不联系被控机）。
+- `remote <host>` / `fleet --manifest <json>`：通过 peer-link MCP（`t3_thread_launch` → `t3_thread_wait` → `t3_thread_read` → 可选 `archive`）在被控机本地起线程；配置在 `<T3_HOME>/userdata/fleet-targets.json`。
+- `status`：本机项目/线程（statev2.sqlite 只读）+ 各被控机 `t3_project_list` / `t3_thread_list`，用于核对是否真的调用了被控机。
+- 护栏：`remote`/`fleet` 任务文本含 duodao 或指向主控机 duodao 项目会被拒绝（除非 `--force`）。

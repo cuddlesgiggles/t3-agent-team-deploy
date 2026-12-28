@@ -120,10 +120,10 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 ## 模型分级与工作流
 
 - 每档是一条**降级链**（缺谁自动换下一个，见下节「缺省 Agent 的应对层级」）；**`claudeAgent` 已退出队伍**（没有 opus 的第三方中转），**magpie 网关模型只在 zcode 内考虑**（`zcode-default` 背后走 magpie，不单列为独立 Provider）：
-  - S 档 最强（规划/复核/复杂推理；按模型家族 kimi-k3.1 / minimax-m4 / ds1214 组档）：`scnet/Kimi-K3.1-Pro` → `scnet/MiniMax-M4` → `scnet/DeepSeek-V4.1-Flash-261214` → `deveco/DeepSeek-V4.1-Flash-1214` → `teleagent/kimi-k3.1-pro-a` → `zcode/auto/kimi-k3.1-pro` → `zcode/trae-cn/minimax-m4-max` → `zcode/trae-cn/deepseek-v4.1-flash-1214` → `workbuddyai/kimi-k3.1-pro` → `workbuddyai/minimax-m4` → `workbuddyai/deepseek-v4.1-flash` → `workbuddy/kimi-k3.1-pro` → `workbuddy/minimax-m4` → `workbuddy/deepseek-v4.1-flash` → `doubao/person-kimi-k3-1-pro-261111` → `doubao/person-minimax-m4` → `doubao/person-deepseek-v4-1-flash-261017` → `raccoon/sn-kimi-k3-1-pro` → `raccoon/sn-minimax-m4` → `raccoon/sn-deepseek-v4-1-flash-1214`（前 6 项 A 类官方直连，后 12 项 B 类兜底）
+  - S 档 最强（规划/复核/复杂推理；按模型家族 kimi-k3.1 / minimax-m4 / ds1214 组档；**已移除 scnet**）：`deveco/DeepSeek-V4.1-Flash-1214`(A) → `teleagent/kimi-k3.1-pro-a`(A) → `zcode/auto/kimi-k3.1-pro`(A) → `zcode/trae-cn/minimax-m4-max`(A) → `zcode/trae-cn/deepseek-v4.1-flash-1214`(A) → `workbuddyai/kimi-k3.1-pro`(B) → `workbuddyai/minimax-m4`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/kimi-k3.1-pro`(B) → `workbuddy/minimax-m4`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `doubao/person-kimi-k3-1-pro-261111`(B) → `doubao/person-minimax-m4`(B) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `raccoon/sn-kimi-k3-1-pro`(B) → `raccoon/sn-minimax-m4`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B)（前 5 项 A 类官方直连，后 12 项 B 类兜底）
   - 同档重试：team 全流程或单档路由在某个候选断联/报错/返回错误文本（如 scnet 402、TeleAgent 超时、ZCode 执行失败）时，会**换同档下一个候选继续本阶段**（如 S 规划换下一个 S 档候选），不会直接跳到 M 执行；全部候选失败才中断。zcode 通道支持按 magpie 模型指定：`zcode/auto/kimi-k3.1-pro`、`zcode/trae-cn/minimax-m4-max`、`zcode/trae-cn/deepseek-v4.1-flash-1214`（桥接器临时写 personal provider_config 的 defaultModelSelection，结束后恢复）。
-  - M 档 中等（执行/日常编码）：`teleagent/chat-pro` → `scnet/DeepSeek-V4.1-Flash-261214` → `deveco/DeepSeek-V4.1-Flash-1214` → `zcode/zcode-default` → `doubao/person-deepseek-v4-1-flash-261017` → `workbuddyai/deepseek-v4.1-flash` → `workbuddy/deepseek-v4.1-flash` → `raccoon/sn-deepseek-v4-1-flash-1214` → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`)
-  - L 档 低耗/免费（简单问题/标题等文本生成/压缩上下文）：`teleagent/chat-nano` → `scnet/GLM-5.3-Flash` → `zcode/zcode-default` → `workbuddyai/hy4flash-free` → `workbuddy/hy4flash-free` → `doubao/seed-lite-7b` → `raccoon/sn-sensenova-6-8-flash-lite` → `zhipu/GLM-5.3-Flash`（R 类，需 `--allow-restricted`） → `phanthy/Phai-A1`（R 类，需 `--allow-restricted`）
+  - M 档 中等（执行/日常编码；SCNet-Max 低优先级兜底）：`teleagent/chat-pro`(A) → `deveco/DeepSeek-V4.1-Flash-1214`(A) → `zcode/zcode-default`(A) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) → `scnet/SCNet-Max`(A, 低优先级) → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`)
+  - L 档 低耗/免费（简单问题/标题等文本生成/压缩上下文；SCNet-Max 低优先级兜底）：`teleagent/chat-nano`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `scnet/SCNet-Max`(A, 低优先级) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`) → `phanthy/Phai-A1`(R, 需 `--allow-restricted`)
 - `settings.json` 全局键：`defaultModelSelection`（新线程默认，取 M 档链首选）、`fallbackModelSelection`（兜底，M 档链次选）、`textGenerationModelSelection`（标题等文本生成，取 L 档链首选）、`backgroundCompactionEnabled: true`、`idleCompaction: "onReturn"`、`workflowsEnabled: true`。部署脚本会按本机实际可用 Provider 自动填入；已配置但本机缺失/停用的会自动替换并给出 warning。
 - 定义文件：`<T3_HOME>/workflows/tiered-delivery.ts`、`quick-task.ts`（文件名需匹配 `[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)`；注册成功后服务日志 `server.trace.ndjson` 有 `Workflows registered`）。
 - 助手脚本：`node <T3_DIR>/tools/t3-model-tier.mjs show | plan | resolve <S|M|L> | use <S|M|L> <threadId> | compact <threadId> [--restore S|M|L] | workflow <name> <project> <task>`；`workflow` 会自动把解析后的档位模型填进 `planModel/executeModel/reviewModel/summaryModel`。
@@ -238,3 +238,16 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 - `scripts/extract-teleagent-key.py`：从 TeleAgent `Local State` 通过 Windows DPAPI 提取 OSCrypt AES 密钥（写 `.oscrypt-key`，不打印密钥/令牌明文）。
 - `scripts/templates/`：桥接器与启动器模板（`team-router-acp.mjs`、`zcode-acp.mjs`、`teleagent-acp.mjs`、`scnet-acp.mjs`、`codebuddy-edition-launcher.mjs`、`codebuddy-edition-login.mjs`、`dsh-acp-launcher.mjs`、`raccoon-acp-launcher.mjs`、`antigravity-acp-launcher.mjs`、`phanthy-acp-launcher.mjs`、`phanthy-ui-acp.py`、`zhipu-ui-acp.mjs`、`grok-acp-launcher.mjs`、`launch-t3-clean.mjs`、`t3-model-tier.mjs`、`t3-quota.mjs`、`tiered-delivery.ts`、`quick-task.ts`、`Login-*.cmd.tpl`、`Start-T3-Clean.cmd.tpl`）。占位符：`{{ANTIGRAVITY_AGY_EXE}}`、`{{PHANTHY_EXE}}`、`{{PHANTHY_APP_EXE_WIN}}`、`{{PYTHON_EXE}}`、`{{GROK_EXE}}`、`{{GROK_HOME}}`、`{{SCNET_APP_EXE}}`、`{{ZHIPU_APP_EXE_FWD}}`、`{{ZHIPU_APP_EXE_WIN}}`、`{{ZHIPU_USER_DATA_FWD}}`、`{{APPDATA_FWD}}`、`{{T3_CLI_EXE_FWD}}`、`{{T3_HOME_FWD}}`、`{{NODE_EXE_FWD}}` 及对应 `_WIN` 版本。
 - `assets/workbuddy-cn-product.json`、`assets/workbuddy-ai-product.json`：WorkBuddy 双版本产品端点快照，用于锁定站点与模型。
+
+## 多机任务委派（主控机 `tools/t3-fleet.mjs`，两种模式）
+
+- **模式 A「主控机本地任务」**：duodao 等只放主控机的项目，一律用
+  `node tools/t3-fleet.mjs local --project <路径|项目id> --task "..." [--title ...] [--provider team --model team]`
+  只在本机启动 T3 线程，绝不联系被控机。
+- **模式 B「各机本地任务」**：主控机通过 peer-link MCP 指挥被控机完成其本地任务：
+  - `node tools/t3-fleet.mjs status`：查看本机项目/线程 + 各被控机项目/线程（确认是否真的调用了被控机）；
+  - `node tools/t3-fleet.mjs remote <ee71|zhuanz> --task "..." [--project <被控机项目id>] [--provider zcode --model zcode-default] [--archive]`；
+  - `node tools/t3-fleet.mjs fleet --manifest tasks.json [--archive]`：并行下发多机本地任务并汇总。
+- 配置：`<T3_HOME>/userdata/fleet-targets.json`（每台被控机的 url / tokenFile / t3Dir）。
+- 护栏：`remote` / `fleet` 的任务文本含 `duodao` 或指向主控机 duodao 项目会被拒绝（除非 `--force`）；duodao 任务必须留在主控机。
+- 被控机目前只注册了自动生成的 `No project`（scratch），没有 duodao 项目；被控机任务默认在 scratch 或 `--project` 指定的本机项目里跑。

@@ -40,12 +40,9 @@ const ROUTER_PROVIDERS = new Set(['team']);
 
 export const TIER_CHAINS = {
   S: {
-    label: 'S 最强（规划/复杂问题/复核：kimi-k3.1 / minimax-m4 / ds1214）',
+    label: 'S 最强（规划/复杂问题/复核：kimi-k3.1 / minimax-m4 / ds1214；已移除 scnet）',
     chain: [
-      // A 类官方直连：按模型家族 kimi-k3.1 → minimax-m4 → ds1214 排，再留 zcode 通用兜底
-      { instanceId: 'scnet', model: 'Kimi-K3.1-Pro', risk: 'A' },
-      { instanceId: 'scnet', model: 'MiniMax-M4', risk: 'A' },
-      { instanceId: 'scnet', model: 'DeepSeek-V4.1-Flash-261214', risk: 'A' },
+      // A 类官方直连：ds1214 → kimi-k3.1 → zcode magpie（Kimi / MiniMax-M4 / ds1214）
       { instanceId: 'deveco', model: 'deveco/DeepSeek-V4.1-Flash-1214', risk: 'A' },
       { instanceId: 'teleagent', model: 'kimi-k3.1-pro-a', risk: 'A' },
       // zcode 通道改走 magpie 指定模型：Kimi-K3.1（auto 路由）→ MiniMax-M4（trae-cn）→ DeepSeek-V4.1-Flash-1214（trae-cn）
@@ -68,28 +65,28 @@ export const TIER_CHAINS = {
     ],
   },
   M: {
-    label: 'M 中等（执行/日常编码）',
+    label: 'M 中等（执行/日常编码；SCNet-Max 低优先级兜底）',
     chain: [
       { instanceId: 'teleagent', model: 'chat-pro', risk: 'A' },
-      { instanceId: 'scnet', model: 'DeepSeek-V4.1-Flash-261214', risk: 'A' },
       { instanceId: 'deveco', model: 'deveco/DeepSeek-V4.1-Flash-1214', risk: 'A' },
       { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
       { instanceId: 'doubao', model: 'person-deepseek-v4-1-flash-261017', risk: 'B' },
       { instanceId: 'workbuddyai', model: 'deepseek-v4.1-flash', risk: 'B' },
       { instanceId: 'workbuddy', model: 'deepseek-v4.1-flash', risk: 'B' },
       { instanceId: 'raccoon', model: 'sn-deepseek-v4-1-flash-1214', risk: 'B' },
+      { instanceId: 'scnet', model: 'SCNet-Max', risk: 'A' },
       { instanceId: 'zhipu', model: 'GLM-5.3-Flash', risk: 'R', restricted: true },
     ],
   },
   L: {
-    label: 'L 低耗/免费（简单问题/标题等文本生成/压缩上下文）',
+    label: 'L 低耗/免费（简单问题/标题等文本生成/压缩上下文；SCNet-Max 低优先级兜底）',
     chain: [
       { instanceId: 'teleagent', model: 'chat-nano', risk: 'A' },
-      { instanceId: 'scnet', model: 'GLM-5.3-Flash', risk: 'A' },
       { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
       { instanceId: 'workbuddyai', model: 'hy4flash-free', risk: 'B' },
       { instanceId: 'workbuddy', model: 'hy4flash-free', risk: 'B' },
       { instanceId: 'doubao', model: 'seed-lite-7b', risk: 'B' },
+      { instanceId: 'scnet', model: 'SCNet-Max', risk: 'A' },
       { instanceId: 'raccoon', model: 'sn-sensenova-6-8-flash-lite', risk: 'B' },
       { instanceId: 'zhipu', model: 'GLM-5.3-Flash', risk: 'R', restricted: true },
       { instanceId: 'phanthy', model: 'Phai-A1', risk: 'R', restricted: true },

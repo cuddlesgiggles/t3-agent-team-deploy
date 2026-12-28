@@ -70,9 +70,9 @@ node "<解压目录>\scripts\deploy.mjs" --install-missing --launch --verify
 
 | 档 | 用途 | 候选链（→ 从上到下取第一个本机可用项） |
 |---|---|---|
-| S | 规划、复杂推理、复核 | `scnet/Kimi-K3.1-Pro`(A) → `scnet/MiniMax-M4`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `deveco/DeepSeek-V4.1-Flash-1214`(A) → `teleagent/kimi-k3.1-pro-a`(A) → `zcode/auto/kimi-k3.1-pro`(A) → `zcode/trae-cn/minimax-m4-max`(A) → `zcode/trae-cn/deepseek-v4.1-flash-1214`(A) → `workbuddyai/kimi-k3.1-pro`(B) → `workbuddyai/minimax-m4`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/kimi-k3.1-pro`(B) → `workbuddy/minimax-m4`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `doubao/person-kimi-k3-1-pro-261111`(B) → `doubao/person-minimax-m4`(B) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `raccoon/sn-kimi-k3-1-pro`(B) → `raccoon/sn-minimax-m4`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) |
-| M | 执行、日常编码 | `teleagent/chat-pro`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `deveco/DeepSeek-V4.1-Flash-1214`(A) → `zcode/zcode-default`(A) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`) |
-| L | 简单问题、文本生成、压缩上下文 | `teleagent/chat-nano`(A) → `scnet/GLM-5.3-Flash`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `zhipu/GLM-5.3-Flash`(R，仅 `--allow-restricted`) → `phanthy/Phai-A1`(R，仅 `--allow-restricted`) |
+| S | 规划、复杂推理、复核 | `deveco/DeepSeek-V4.1-Flash-1214`(A) → `teleagent/kimi-k3.1-pro-a`(A) → `zcode/auto/kimi-k3.1-pro`(A) → `zcode/trae-cn/minimax-m4-max`(A) → `zcode/trae-cn/deepseek-v4.1-flash-1214`(A) → `workbuddyai/kimi-k3.1-pro`(B) → `workbuddyai/minimax-m4`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/kimi-k3.1-pro`(B) → `workbuddy/minimax-m4`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `doubao/person-kimi-k3-1-pro-261111`(B) → `doubao/person-minimax-m4`(B) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `raccoon/sn-kimi-k3-1-pro`(B) → `raccoon/sn-minimax-m4`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B)（已移除 scnet；前 5 项 A 类，后 12 项 B 类） |
+| M | 执行、日常编码 | `teleagent/chat-pro`(A) → `deveco/DeepSeek-V4.1-Flash-1214`(A) → `zcode/zcode-default`(A) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) → `scnet/SCNet-Max`(A, 低优先级) → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`) |
+| L | 简单问题、文本生成、压缩上下文 | `teleagent/chat-nano`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `scnet/SCNet-Max`(A, 低优先级) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`) → `phanthy/Phai-A1`(R, 需 `--allow-restricted`) |
 
 - **可用判定**：`settings.json` 已接入且启用 + `caches/<id>.json` 状态 `ready`（T3 未启动无缓存时仅按已接入判定）+ 模型列表含该 slug；内置 `codex` 必须有 `ready` 缓存才算可用；`claudeAgent` 已退役，永不参与分档。
 - **解析命令**：`node <T3_DIR>/tools/t3-model-tier.mjs show | plan | resolve <S|M|L>`；`use <档> <threadId>` 切档；`compact <threadId>` 压缩前切 L 档；`workflow tiered-delivery|quick-task "<project>" "<task>"` 自动带入解析后的模型。
@@ -145,3 +145,9 @@ node E:\T3Code\tools\t3-model-tier.mjs workflow tiered-delivery "D:\your-repo" "
 - Antigravity / Grok 需可用外网代理才能登录和推理（支持 `AGY_PROXY_URL` / `GROK_PROXY_URL` 或系统代理，切勿写死过期端口）。
 - Phanthy 免费套餐禁止 CLI 调用（`missing_or_expired_plan`），走桌面 UI 桥；SCnet 走本机命名管道但推理按钱包余额计费（0 余额返回 402）；智谱清言走 CDP 桌面 UI 桥（R 类）：桥接器会以 `--remote-debugging-port=9333` 启动桌面端，若你手动开着它请先完全退出。
 - 测试项目/线程请用 `t3 project remove <id> --force` 清理，避免污染用户自己的项目。
+
+## 多机任务委派（主控机 `tools/t3-fleet.mjs`）
+
+- **duodao 等主控机任务**：`node tools/t3-fleet.mjs local --project <路径|项目id> --task "..."`，只在本机起线程，不联系被控机。
+- **各机本地任务**：`node tools/t3-fleet.mjs status` 看本机+被控机项目/线程；`remote <ee71|zhuanz> --task "..." [--project <被控机项目id>]` 单机委派；`fleet --manifest tasks.json` 并行多机委派并汇总。
+- 配置 `<T3_HOME>/userdata/fleet-targets.json`；护栏：remote/fleet 提到 duodao 会拒绝（除非 `--force`）。
