@@ -35,9 +35,10 @@ T3="E:\T3Code\bin\t3.cmd"
    并保持登录、不休眠；确认远端 `tailscale serve status` 显示 `10443 → 127.0.0.1:3773`。
 4. 回到本机重新 `t3 environment list`，`status` 变 `reachable` 才可派活。
 
-### 1.4 远端参与工作的三种方式
+### 1.4 远端参与工作的方式
 
 - **被本机派活（主）**：本机 T3 新建线程/工作流时把环境切到远端（或工作流步骤指定远端环境）。
+- **远端 Agent Team 路由（推荐）**：远端执行机同样跑过 `deploy.mjs`，`settings.json` 里也有 Provider `team` 与 `bridges/team-router-acp.mjs`。主控机在 T3 界面把环境切到远端 → 新建线程 → 模型选择器选「Agent Team (路由)」→ 模型选 `team`（全流程 S→M→S→L）或 `S`/`M`/`L`（单档）。路由在**远端本机**解析远端自己的降级链（远端装了哪些 Agent、哪些 ready 就用哪些），主控机不需要知道远端的 Provider 细节；输出全部落在该远端线程里。
 - **远端独立干活**：直接登录远端 T3 在它自己的项目里开线程；本机也能看到。
 - **Git 回流**：远端在分支上开发 → `git push` → 本机（或指定合并点）review + 合并。**不跨机直改别人目录**。
 
@@ -141,6 +142,7 @@ node <T3_DIR>/tools/t3-model-tier.mjs workflow quick-task "<project>" "<task>"  
   - `team`：多 Agent 全流程（1/4 S 规划 → 2/4 M 执行 → 3/4 S 复核 → 4/4 L 汇总），每步实时流式输出阶段标题与模型；
   - `S` / `M` / `L`：单档路由，按降级链解析本机可用 Provider 后代理到其 ACP 桥接器。
 - 路由桥内部调用 `t3-model-tier.mjs resolve <档> --json` 解析模型，再按 `settings.json` 的 `providerInstances[实例].config.commandPath/commandArgs` 启动对应 Provider 桥；不新建 T3 子线程，全部输出落在当前线程。
+- **远端执行机**：`deploy.mjs` 无条件渲染 `bridges/team-router-acp.mjs` 并写入 `entries.team`（模板里 `{{T3_DIR}}`/`{{T3_HOME_FWD}}`/`{{NODE_EXE_FWD}}` 按该机路径渲染），所以远端跑完部署/更新后模型选择器同样有「Agent Team (路由)」。远端任务直接在主控机 T3 界面切环境后选它即可；远端也可在 `多Agent使用说明.txt` / `t3-model-tier.mjs show` 里核对 `caches/team.json` 为 ready 且模型含 `team, S, M, L`。
 - 前置条件：T3 服务运行中；首次写入后 T3 会自动探测并生成 `caches/team.json`（status=ready，models: team, S, M, L）；若模型选择器没出现，重开新建线程对话框或重启 T3。
 
 ## 5. 风控与纯前端任务委派边界

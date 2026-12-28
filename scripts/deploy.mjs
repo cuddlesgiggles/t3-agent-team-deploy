@@ -1310,6 +1310,7 @@ async function main() {
     lines.push('  1) 委派前必须问用户：每个任务由哪台电脑作为主控机？（本机 / 已 link 的远端环境，见 t3 environment list）');
     lines.push('  2) 主控机是远端时先确认 status=reachable；不可达先让用户启动远端 T3（桌面端或 t3 serve --tailscale-serve --tailscale-serve-port 10443）。');
     lines.push('  3) 任务搭建：建项目/线程/工作流 → 指定环境（远端在 T3 界面切换环境；project 填远端路径）→ 分支 → 验证 → 清场。');
+    lines.push('  3.5) 远端直选 Agent Team 路由：每台电脑（含远端执行机）部署后模型选择器里都有「Agent Team (路由)」(provider id: team)。主控机在 T3 界面把环境切到远端 → 新建线程 → 模型选择器选 Agent Team (路由) → 模型选 team（全流程 S→M→S→L）或 S/M/L（单档），路由会在远端本机解析它的降级链并执行，输出落在该远端线程里。');
     lines.push('  4) 远端成果走 Git 分支 push，本机（或指定合并点）review 合并，不跨机直改别人目录。');
     lines.push('');
     lines.push('七、风控与委派边界（严格受限客户端只做纯前端任务委派）');
@@ -1383,6 +1384,10 @@ async function main() {
   for (const tier of ['S', 'M', 'L']) {
     const r = summary.providers['tier_' + tier];
     log(`  tier ${tier.padEnd(7)} ${r ? `${r.resolved} (risk ${r.risk})` : '未解析（无可用 Provider）'}`);
+  }
+  {
+    const tc = readCacheStatus('team');
+    log(`  team router  ${tc ? tc.status : '未探测（启动 T3 后自动生成 caches/team.json）'}  [模型选择器: Agent Team (路由) → team / S / M / L]`);
   }
   {
     const reused = ALL_PROVIDERS.filter((id) => summary.providers[id] && summary.providers[id].login && summary.providers[id].login.state === 'reused');

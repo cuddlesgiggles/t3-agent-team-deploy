@@ -195,6 +195,15 @@ function show() {
   console.log('  idleCompaction             =', JSON.stringify(s.idleCompaction ?? null));
   console.log('  backgroundCompactionEnabled=', JSON.stringify(s.backgroundCompactionEnabled ?? null));
   console.log('  workflowsEnabled           =', JSON.stringify(s.workflowsEnabled ?? null));
+  try {
+    const teamEntry = (s.providerInstances || {}).team;
+    const tc = JSON.parse(fs.readFileSync(path.join(CACHE_DIR, 'team.json'), 'utf8'));
+    const ms = (tc.models || []).map((m) => m.slug || m.id).join(', ');
+    console.log(`\nAgent Team 路由 Provider (team): ${teamEntry ? (teamEntry.enabled === false ? '已接入但停用' : '已接入') : '未接入'} · 缓存 ${tc.status || 'unknown'} · 模型 ${ms || '无'}`);
+    console.log('  用法：T3 新建线程 → 模型选择器选「Agent Team (路由)」→ team(全流程 S→M→S→L) / S / M / L(单档路由)');
+  } catch {
+    console.log('\nAgent Team 路由 Provider (team): 未探测（启动 T3 后自动生成 caches/team.json；deploy.mjs 会自动渲染并接入）');
+  }
   const wfDir = path.join(T3_HOME, 'workflows');
   let files = [];
   try { files = fs.readdirSync(wfDir).filter((f) => /\.(ts|mts|js|mjs)$/.test(f)); } catch {}

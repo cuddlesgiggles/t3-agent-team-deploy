@@ -106,8 +106,9 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 ## 任务搭建（确认主控机后执行）
 
 1. **主控机准备**：项目已在主控机登记（远端需有该仓库并切到目标分支）；目标 Provider 缓存 `status: "ready"`；受限客户端确认当前是纯前端任务（见下节）。
-2. **建任务**（三选一，按主控机选）：
+2. **建任务**（按主控机选）：
    - 本机主控、单线程：`t3 thread start <project> "<任务说明>" --provider <id> --model <slug> [--branch <branch>] --wait --json`（远端主控时在 T3 界面把环境切到该远端再建线程，`project` 填远端机器上的路径）。
+   - **远端主控 / 任意主控、Agent Team 路由直选（最省事）**：T3 界面把环境切到目标机器 → 新建线程 → 模型选择器选 **「Agent Team (路由)」**（Provider ID `team`）→ 模型选 `team`（全流程 S 规划 → M 执行 → S 复核 → L 汇总）或 `S`/`M`/`L`（单档路由）。路由在**目标机器本机**解析它的降级链并执行，输出全部落在该线程；远端执行机部署后都有这个 Provider，不用手跑工作流、也不用主控机知道远端装了哪些 Agent。
    - 本机主控、分级交付：`t3 workflow start tiered-delivery --base-dir <T3_HOME> --key <唯一key> --input '{"project":"<主控机项目路径>","task":"<需求>"}' --json`（S 规划 → M 执行 → S 复核 → L 汇总）。
    - 简单问题：`t3 workflow start quick-task --base-dir <T3_HOME> --key <唯一key> --input '{"project":"<主控机项目路径>","task":"<问题>"}' --json`。
 3. **分支与回流**：远端在主控机项目里新建分支干活，`git push` 后由本机（或指定合并点）review 合并；**不跨机直接改别人目录**。
@@ -123,7 +124,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 - `settings.json` 全局键：`defaultModelSelection`（新线程默认，取 M 档链首选）、`fallbackModelSelection`（兜底，M 档链次选）、`textGenerationModelSelection`（标题等文本生成，取 L 档链首选）、`backgroundCompactionEnabled: true`、`idleCompaction: "onReturn"`、`workflowsEnabled: true`。部署脚本会按本机实际可用 Provider 自动填入；已配置但本机缺失/停用的会自动替换并给出 warning。
 - 定义文件：`<T3_HOME>/workflows/tiered-delivery.ts`、`quick-task.ts`（文件名需匹配 `[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)`；注册成功后服务日志 `server.trace.ndjson` 有 `Workflows registered`）。
 - 助手脚本：`node <T3_DIR>/tools/t3-model-tier.mjs show | plan | resolve <S|M|L> | use <S|M|L> <threadId> | compact <threadId> [--restore S|M|L] | workflow <name> <project> <task>`；`workflow` 会自动把解析后的档位模型填进 `planModel/executeModel/reviewModel/summaryModel`。
-- **模型选择器直选路由（Provider `team`）**：`bridges/team-router-acp.mjs` 作为 ACP Provider 接入，T3 新建线程的模型选择器里直接选它即可——`team` = 全流程（S 规划 → M 执行 → S 复核 → L 汇总，四步依次调降级链解析出的本机可用 Provider，流式输出各阶段），`S`/`M`/`L` = 单档路由（解析后代理到对应 Provider 的 ACP 桥接器）。解析逻辑复用 `t3-model-tier.mjs resolve <档> --json`，不另写一套；路由本身不产生 T3 子线程，全部输出在当前线程里。部署脚本始终渲染并接入 `team`（`entries.team`）。
+- **模型选择器直选路由（Provider `team`，本机与远端执行机都有）**：`bridges/team-router-acp.mjs` 作为 ACP Provider 接入，T3 新建线程的模型选择器里直接选它即可——`team` = 全流程（S 规划 → M 执行 → S 复核 → L 汇总，四步依次调降级链解析出的本机可用 Provider，流式输出各阶段），`S`/`M`/`L` = 单档路由（解析后代理到对应 Provider 的 ACP 桥接器）。解析逻辑复用 `t3-model-tier.mjs resolve <档> --json`，不另写一套；路由本身不产生 T3 子线程，全部输出在当前线程里。部署脚本始终渲染并接入 `team`（`entries.team`）。**远端执行机**：`deploy.mjs` 会把 team 一起渲染/接入（`bridges/team-router-acp.mjs` 内路径按该机 `T3_DIR/T3_HOME/NODE_EXE` 渲染）；部署后在主控机 T3 界面切到远端环境 → 新建线程 → 模型选择器选「Agent Team (路由)」，路由在该远端本机解析它自己的降级链并执行。
 - 压缩上下文用**线程当前模型**：先 `compact` 把线程切到 L 档，压缩完再 `use` 切回。
 
 ## 缺省 Agent 的应对层级（缺谁换谁）
@@ -183,7 +184,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | `deveco` | 默认停用（`enabled:false`），需要时再登录华为 ID |
 
 1. **只在复用不到时引导用户登录**：双击 `T3_DIR` 下的 `Login-*.cmd`（由资源管理器/用户本人执行，不要在沙箱终端里直接拉起）。ZCode / TeleAgent / dsh / 小浣熊 / Grok / SCnet / 豆包 通常可直接复用本机登录态，无需重登。Phanthy 桌面 UI 桥需要 PhanthyWork 桌面端已登录并保持运行。
-2. **启动 T3**：双击 `Start-T3-Clean.cmd`（或已打开的 T3 桌面端会热加载 `settings.json`）。等 5–15 秒让 T3 完成各 Provider 探测，读取 `T3_DIR/home/caches/<id>.json`，确认 `status: "ready"` 与模型列表。
+2. **启动 T3**：双击 `Start-T3-Clean.cmd`（或已打开的 T3 桌面端会热加载 `settings.json`）。等 5–15 秒让 T3 完成各 Provider 探测，读取 `T3_DIR/home/caches/<id>.json`，确认 `status: "ready"` 与模型列表；同时确认 `caches/team.json` 为 `ready` 且模型含 `team, S, M, L`（Agent Team 路由可用）。
 3. **验证真实对话**（在 T3 运行前提下）：
    ```bash
    export T3CODE_HOME="E:\T3Code\home"
