@@ -40,15 +40,28 @@ const ROUTER_PROVIDERS = new Set(['team']);
 
 export const TIER_CHAINS = {
   S: {
-    label: 'S 最强（规划/复杂问题/复核）',
+    label: 'S 最强（规划/复杂问题/复核：kimi-k3.1 / minimax-m4 / ds1214）',
     chain: [
-      { instanceId: 'teleagent', model: 'chat-flagship', risk: 'A' },
-      { instanceId: 'scnet', model: 'GLM-5.4', risk: 'A' },
+      // A 类官方直连：按模型家族 kimi-k3.1 → minimax-m4 → ds1214 排，再留 zcode 通用兜底
+      { instanceId: 'scnet', model: 'Kimi-K3.1-Pro', risk: 'A' },
+      { instanceId: 'scnet', model: 'MiniMax-M4', risk: 'A' },
+      { instanceId: 'scnet', model: 'DeepSeek-V4.1-Flash-261214', risk: 'A' },
+      { instanceId: 'deveco', model: 'deveco/DeepSeek-V4.1-Flash-1214', risk: 'A' },
+      { instanceId: 'teleagent', model: 'kimi-k3.1-pro-a', risk: 'A' },
       { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
-      { instanceId: 'workbuddyai', model: 'gpt-6.3-astra', risk: 'B' },
-      { instanceId: 'doubao', model: 'person-glm-5-4', risk: 'B' },
-      { instanceId: 'workbuddy', model: 'glm-5.4', risk: 'B' },
-      { instanceId: 'raccoon', model: 'sn-sensenova-6-9-flash', risk: 'B' },
+      // B 类受限客户端兜底（同一组模型家族，按 Provider 分组）
+      { instanceId: 'workbuddyai', model: 'kimi-k3.1-pro', risk: 'B' },
+      { instanceId: 'workbuddyai', model: 'minimax-m4', risk: 'B' },
+      { instanceId: 'workbuddyai', model: 'deepseek-v4.1-flash', risk: 'B' },
+      { instanceId: 'workbuddy', model: 'kimi-k3.1-pro', risk: 'B' },
+      { instanceId: 'workbuddy', model: 'minimax-m4', risk: 'B' },
+      { instanceId: 'workbuddy', model: 'deepseek-v4.1-flash', risk: 'B' },
+      { instanceId: 'doubao', model: 'person-kimi-k3-1-pro-261111', risk: 'B' },
+      { instanceId: 'doubao', model: 'person-minimax-m4', risk: 'B' },
+      { instanceId: 'doubao', model: 'person-deepseek-v4-1-flash-261017', risk: 'B' },
+      { instanceId: 'raccoon', model: 'sn-kimi-k3-1-pro', risk: 'B' },
+      { instanceId: 'raccoon', model: 'sn-minimax-m4', risk: 'B' },
+      { instanceId: 'raccoon', model: 'sn-deepseek-v4-1-flash-1214', risk: 'B' },
     ],
   },
   M: {

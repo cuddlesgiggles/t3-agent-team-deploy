@@ -7,13 +7,13 @@
 //
 // 默认分级（与本机 2026-12 实测可用模型一致；缺省场景请用 t3-model-tier.mjs workflow 启动，
 // 它会把按「降级链」解析出的本机可用模型填进 planModel/executeModel/reviewModel/summaryModel）：
-//   S 档 最强：teleagent / chat-flagship（备选 scnet/GLM-5.4、zcode/zcode-default 等）
+//   S 档 最强：scnet / Kimi-K3.1-Pro（同档家族：minimax-m4 / ds1214；备选 deveco、teleagent/kimi-k3.1-pro-a、zcode 等）
 //   M 档 中等：teleagent / chat-pro
 //   L 档 低耗：teleagent / chat-nano
 // 说明：claudeAgent 已退出队伍（无 opus 第三方中转）；magpie 网关模型只在 zcode 内考虑。
 
 const TIERS = {
-  S: { instanceId: "teleagent", model: "chat-flagship" },
+  S: { instanceId: "scnet", model: "Kimi-K3.1-Pro" },
   M: { instanceId: "teleagent", model: "chat-pro" },
   L: { instanceId: "teleagent", model: "chat-nano" },
 };

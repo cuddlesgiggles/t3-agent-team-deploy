@@ -70,7 +70,7 @@ node "<解压目录>\scripts\deploy.mjs" --install-missing --launch --verify
 
 | 档 | 用途 | 候选链（→ 从上到下取第一个本机可用项） |
 |---|---|---|
-| S | 规划、复杂推理、复核 | `teleagent/chat-flagship`(A) → `scnet/GLM-5.4`(A) → `zcode/zcode-default`(A) → `workbuddyai/gpt-6.3-astra`(B) → `doubao/person-glm-5-4`(B) → `workbuddy/glm-5.4`(B) → `raccoon/sn-sensenova-6-9-flash`(B) |
+| S | 规划、复杂推理、复核 | `scnet/Kimi-K3.1-Pro`(A) → `scnet/MiniMax-M4`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `deveco/DeepSeek-V4.1-Flash-1214`(A) → `teleagent/kimi-k3.1-pro-a`(A) → `zcode/zcode-default`(A) → `workbuddyai/kimi-k3.1-pro`(B) → `workbuddyai/minimax-m4`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/kimi-k3.1-pro`(B) → `workbuddy/minimax-m4`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `doubao/person-kimi-k3-1-pro-261111`(B) → `doubao/person-minimax-m4`(B) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `raccoon/sn-kimi-k3-1-pro`(B) → `raccoon/sn-minimax-m4`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) |
 | M | 执行、日常编码 | `teleagent/chat-pro`(A) → `scnet/DeepSeek-V4.1-Flash-261214`(A) → `deveco/DeepSeek-V4.1-Flash-1214`(A) → `zcode/zcode-default`(A) → `doubao/person-deepseek-v4-1-flash-261017`(B) → `workbuddyai/deepseek-v4.1-flash`(B) → `workbuddy/deepseek-v4.1-flash`(B) → `raccoon/sn-deepseek-v4-1-flash-1214`(B) → `zhipu/GLM-5.3-Flash`(R, 需 `--allow-restricted`) |
 | L | 简单问题、文本生成、压缩上下文 | `teleagent/chat-nano`(A) → `scnet/GLM-5.3-Flash`(A) → `zcode/zcode-default`(A) → `workbuddyai/hy4flash-free`(B) → `workbuddy/hy4flash-free`(B) → `doubao/seed-lite-7b`(B) → `raccoon/sn-sensenova-6-8-flash-lite`(B) → `zhipu/GLM-5.3-Flash`(R，仅 `--allow-restricted`) → `phanthy/Phai-A1`(R，仅 `--allow-restricted`) |
 

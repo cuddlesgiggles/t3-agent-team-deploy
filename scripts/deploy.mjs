@@ -47,15 +47,26 @@ const DISPLAY_NAMES = {
 // 说明：claudeAgent 已退出队伍（没有 opus 的第三方中转）；magpie 网关模型只在 zcode 里考虑（zcode-default 背后走 magpie）。
 const TIER_CHAINS = {
   S: {
-    label: 'S 档 最强（规划 / 复核 / 复杂推理）',
+    label: 'S 档 最强（规划 / 复核 / 复杂推理：kimi-k3.1 / minimax-m4 / ds1214）',
     chain: [
-      { instanceId: 'teleagent', model: 'chat-flagship', risk: 'A' },
-      { instanceId: 'scnet', model: 'GLM-5.4', risk: 'A' },
+      { instanceId: 'scnet', model: 'Kimi-K3.1-Pro', risk: 'A' },
+      { instanceId: 'scnet', model: 'MiniMax-M4', risk: 'A' },
+      { instanceId: 'scnet', model: 'DeepSeek-V4.1-Flash-261214', risk: 'A' },
+      { instanceId: 'deveco', model: 'deveco/DeepSeek-V4.1-Flash-1214', risk: 'A' },
+      { instanceId: 'teleagent', model: 'kimi-k3.1-pro-a', risk: 'A' },
       { instanceId: 'zcode', model: 'zcode-default', risk: 'A' },
-      { instanceId: 'workbuddyai', model: 'gpt-6.3-astra', risk: 'B' },
-      { instanceId: 'doubao', model: 'person-glm-5-4', risk: 'B' },
-      { instanceId: 'workbuddy', model: 'glm-5.4', risk: 'B' },
-      { instanceId: 'raccoon', model: 'sn-sensenova-6-9-flash', risk: 'B' },
+      { instanceId: 'workbuddyai', model: 'kimi-k3.1-pro', risk: 'B' },
+      { instanceId: 'workbuddyai', model: 'minimax-m4', risk: 'B' },
+      { instanceId: 'workbuddyai', model: 'deepseek-v4.1-flash', risk: 'B' },
+      { instanceId: 'workbuddy', model: 'kimi-k3.1-pro', risk: 'B' },
+      { instanceId: 'workbuddy', model: 'minimax-m4', risk: 'B' },
+      { instanceId: 'workbuddy', model: 'deepseek-v4.1-flash', risk: 'B' },
+      { instanceId: 'doubao', model: 'person-kimi-k3-1-pro-261111', risk: 'B' },
+      { instanceId: 'doubao', model: 'person-minimax-m4', risk: 'B' },
+      { instanceId: 'doubao', model: 'person-deepseek-v4-1-flash-261017', risk: 'B' },
+      { instanceId: 'raccoon', model: 'sn-kimi-k3-1-pro', risk: 'B' },
+      { instanceId: 'raccoon', model: 'sn-minimax-m4', risk: 'B' },
+      { instanceId: 'raccoon', model: 'sn-deepseek-v4-1-flash-1214', risk: 'B' },
     ],
   },
   M: {
