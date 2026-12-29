@@ -75,7 +75,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | Provider ID | 显示名 | 接入方式 | 登录/账号 | 委派边界 | 备注 |
 |---|---|---|---|---|---|
 | `zcode` | ZCode (GLM) | `bridges/zcode-acp.mjs` 调用 `ZCode/resources/glm/zcode.cjs` | 复用 ZCode 桌面版登录 | 常规 | 默认模型 `zcode-default`，支持 edit/plan/yolo 模式 |
-| `doubao` | 豆包 Doubao | 直接运行 `doubao.exe acp serve` | `Login-Doubao.cmd` 扫码（豆包 App / 飞书 App，不能用微信） | 纯前端（C 端账号） | 原生 ACP；`initialize` 需非空 `clientInfo.name`；技能池 `~/.agents/skills` |
+| `doubao` | 豆包 Doubao | 经 `providers/doubao-acp-proxy.mjs` 代理运行 `doubao.exe acp serve`（剥离 session/new 的 mcpServers，否则 doubao 2.41.1 报 MCP server startup failed） | `Login-Doubao.cmd` 扫码（豆包 App / 飞书 App，不能用微信） | 纯前端（C 端账号） | 原生 ACP；`initialize` 需非空 `clientInfo.name`；技能池 `~/.agents/skills` |
 | `workbuddy` | WorkBuddy (国内版) | `codebuddy.exe --acp` + `codebuddy-edition-launcher.mjs cn` | `Login-WorkBuddy.cmd`（workbuddy.cn） | 纯前端（C 端账号） | 注入隔离 `USERPROFILE` 与国内站产品快照，authMethodId `internal` |
 | `workbuddyai` | WorkBuddy AI (国际版) | 同上，参数 `ai` | `Login-WorkBuddyAI.cmd`（workbuddy.ai） | 纯前端（C 端账号） | 隔离目录；模型建议显式选 `deepseek-v4.1-flash`；与国内版是两款产品、各自单账号 |
 | `teleagent` | TeleAgent (星辰) | `bridges/teleagent-acp.mjs` ↔ Go 内核 HTTP/SSE | 自动解密桌面版本地 token，无需重登 | 常规 | 数据隔离在 `providers/profiles/teleagent`；默认 `chat-pro`，可选 8 个模型 |

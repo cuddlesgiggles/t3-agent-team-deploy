@@ -37,6 +37,8 @@
 | Grok 在 T3 显示 `ready`，但发消息卡很久/超时 | `auth.json` 的 OAuth 已过期或网络不通 `auth.x.ai`（沙箱代理 502 / Clash 节点失效） | 先在浏览器/终端验证代理能打开 `https://auth.x.ai`；恢复 Clash 有效节点后双击 `Login-Grok.cmd` 登录；也可给启动器设 `GROK_PROXY_URL` |
 | 启用 Grok 后 T3 显示 disabled 或 `Grok Build is disabled` | 误用了 T3 内置 `driver:"grok"`（源码硬编码禁用 legacy 驱动），或 `providerInstances.grok` 与内置 grok 键冲突 | 确保 `providerInstances.grok.driver === "acpRegistry"` 且 `config.source === "local"` 指向 `grok-acp-launcher.mjs`（deploy.mjs 已按此生成） |
 
+| 豆包 doubao 线程打不开：`Failed to open acpRegistry provider session ... doubao`，内层 `Internal error: MCP server startup failed` | doubao 2.41.1 ACP 的 MCP helper 无法拉起外部 stdio MCP 进程（连 `node.exe` 探测也起不来），而 T3 总会注入内置 `t3-code` MCP，导致 session/new 必失败 | 用 `providers/doubao-acp-proxy.mjs` 作 doubao provider 入口（deploy.mjs 已默认生成）：透明转发 ACP，只把 session/new|load|resume|fork 的 `mcpServers` 置空；改完 settings.json 需重启 T3 |
+
 ## 验证命令片段
 
 ```bash

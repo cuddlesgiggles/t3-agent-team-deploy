@@ -1176,6 +1176,7 @@ async function main() {
   }
   if (detected.dsh) writeRendered('dsh-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'dsh-acp-launcher.mjs'), vars);
   if (detected.raccoon) writeRendered('raccoon-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'raccoon-acp-launcher.mjs'), vars);
+  if (detected.doubao) writeRendered('doubao-acp-proxy.mjs', path.join(T3_DIR, 'providers', 'doubao-acp-proxy.mjs'), vars);
   if (detected.antigravity) writeRendered('antigravity-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'antigravity-acp-launcher.mjs'), vars);
   if (detected.phanthy && detected.phanthy.exe) writeRendered('phanthy-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'phanthy-acp-launcher.mjs'), vars);
   if (detected.phanthy && detected.phanthy.python && detected.phanthy.appExe) writeRendered('phanthy-ui-acp.py', path.join(T3_DIR, 'bridges', 'phanthy-ui-acp.py'), vars);
@@ -1259,7 +1260,7 @@ async function main() {
   });
 
   if (detected.zcode) entries.zcode = mkEntry('zcode', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'zcode-acp.mjs')]));
-  if (detected.doubao) entries.doubao = mkEntry('doubao', mkConfig(detected.doubao.exe, ['acp', 'serve']));
+  if (detected.doubao) entries.doubao = mkEntry('doubao', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'doubao-acp-proxy.mjs')]));
   if (detected.workbuddy) entries.workbuddy = mkEntry('workbuddy', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'codebuddy-edition-launcher.mjs'), 'cn'], 'internal'));
   if (detected.workbuddyai) entries.workbuddyai = mkEntry('workbuddyai', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'codebuddy-edition-launcher.mjs'), 'ai'], 'external'));
   if (detected.teleagent) entries.teleagent = mkEntry('teleagent', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'teleagent-acp.mjs')]));
