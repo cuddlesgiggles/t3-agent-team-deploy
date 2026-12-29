@@ -1,9 +1,9 @@
 // Launcher + thin ACP adapter for 商汤小浣熊 (Raccoon) box-agent-acp.exe -> T3 Code.
 // - Runs the bundled official box-agent-acp.exe (native ACP stdio server) with a clean env
 //   and its runtime (python/node) paths, sharing the desktop app's ~/.box-agent config + auth.json.
-// - Injects `_meta.llm_binding` (hosted profile from model-profiles.json) into initialize/session/new/prompt.
-// - Exposes the 11 hosted models as T3's model dropdown (box-agent has no native models/set_model),
-//   and switches models per turn via `session/prompt._meta.llm_binding`.
+// - Injects `_meta.llmBinding` (camelCase ACP wire field; hosted profile from model-profiles.json) into initialize/session/new/prompt.
+// - Exposes the hosted models as T3's model dropdown (box-agent has no native models/set_model),
+//   and switches models per turn via `session/prompt._meta.llmBinding`.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,6 +24,7 @@ const MODEL_NAMES = {
   'sn-glm-5-3': 'GLM-5.3 (sn-glm-5-3)',
   'sn-glm-5-3-flash': 'GLM-5.3 Flash (sn-glm-5-3-flash)',
   'sn-kimi-k3-1-pro': 'Kimi K3.1 Pro (sn-kimi-k3-1-pro)',
+  'sn-kimi-k3-2-flash': 'Kimi K3.2 Flash (sn-kimi-k3-2-flash)',
   'sn-deepseek-v4-1-flash-1017': 'DeepSeek-V4.1-Flash-1017 (sn-deepseek-v4-1-flash-1017)',
   'sn-deepseek-v4-1-flash-1214': 'DeepSeek-V4.1-Flash-1214 (sn-deepseek-v4-1-flash-1214)',
   'raccoon-090dd3': '小浣熊自研 raccoon-090dd3',
@@ -197,14 +198,15 @@ process.stdin.on('data', (chunk) => {
 
     if (msg.method === 'initialize' && msg.params) {
       const meta = msg.params._meta && typeof msg.params._meta === 'object' ? msg.params._meta : {};
+      // Box-Agent ACP wire 格式为 camelCase（内部解码表把 camelCase 映射为 snake_case；混入 snake_case 会被判 "Expected ACP field"）
       msg.params._meta = {
         ...meta,
-        llm_binding: makeBinding(profileInfo.defaultModel),
-        host_client_info: {
+        llmBinding: makeBinding(profileInfo.defaultModel),
+        hostClientInfo: {
           name: '@raccoon/office-desktop',
           platform: 'desktop-windows-x64',
           version: 'v1.3.0',
-          os_version: '10.0.26200',
+          osVersion: '10.0.26200',
           channel: 'official',
         },
       };
@@ -218,27 +220,25 @@ process.stdin.on('data', (chunk) => {
       const meta = msg.params._meta && typeof msg.params._meta === 'object' ? msg.params._meta : {};
       msg.params._meta = {
         ...meta,
-        llm_binding: makeBinding(modelId),
-        permission_mode: 'unrestricted_filesystem',
-        filesystem_policy: {
-          filesystem_scope: 'session_workspace',
-          session_workspace_root: cwd,
-          allowed_directories: [],
+        llmBinding: makeBinding(modelId),
+        permissionMode: 'unrestricted_filesystem',
+        filesystemPolicy: {
+          filesystemScope: 'session_workspace',
+          sessionWorkspaceRoot: cwd,
+          allowedDirectories: [],
         },
         autoApprovePlan: true,
-        auto_approve_plan: true,
         skipPlanApproval: true,
-        skip_plan_approval: true,
-        artifact_mode: 'output',
-        workspace_layout: {
-          selected_root_dir: cwd,
-          selected_root_kind: 'code',
-          project_root_dir: null,
-          session_workspace_dir: cwd,
-          artifact_root_dir: cwd,
-          artifact_mode: 'output',
-          upgrade_reason: null,
-          fallback_applied: false,
+        artifactMode: 'output',
+        workspaceLayout: {
+          selectedRootDir: cwd,
+          selectedRootKind: 'code',
+          projectRootDir: null,
+          sessionWorkspaceDir: cwd,
+          artifactRootDir: cwd,
+          artifactMode: 'output',
+          upgradeReason: null,
+          fallbackApplied: false,
         },
       };
       pendingNewIds.set(msg.id, { modelId });
@@ -272,7 +272,7 @@ process.stdin.on('data', (chunk) => {
       const sid = msg.params.sessionId;
       const modelId = sessionModels.get(sid) || profileInfo.defaultModel;
       const meta = msg.params._meta && typeof msg.params._meta === 'object' ? msg.params._meta : {};
-      msg.params._meta = { ...meta, llm_binding: makeBinding(modelId) };
+      msg.params._meta = { ...meta, llmBinding: makeBinding(modelId) };
       writeChild(msg);
       continue;
     }

@@ -68,9 +68,9 @@
 - `model-profiles.json`：`profiles` 下按 revision 存多个 hosted profile（`profileId: "hosted:af7c7e00e649e03b"`，含 `apiBase: "https://xiaohuanxiong.com/api/web/llm/v2"`、`apiKey: "box-agent-auth-json"`、`authFile`、`defaultModel`、`contextWindow`、`maxTokens`、`raccoonThinkingModels`）。每次桌面版登录会新建一个最新 revision（按 `createdAt` 选最新）。
 - **关键协议**：
   - box-agent 不支持 `session/set_model` / `session/set_config_option`（返回 -32601 Method not found）。
-  - 它通过 `initialize` 和 `session/new` 的 `_meta.llm_binding` 选择 profile 和模型：`{source:"profile", version:2, bindingId, profileId, profileRevision, routingMode:"manual", model, contextWindow, maxTokens}`。
-  - 实测在 `session/prompt` 的 `_meta.llm_binding` 中传新模型可以**按回合切模型**（错误响应 `_meta.errorDetails.model` 可验证生效）。
-  - `session/new` 响应只有 `{sessionId, _meta}`，没有模型列表；包装器给它补 `models: {currentModelId, availableModels}`，并拦截 T3 的 `set_model`/`set_config_option` 存到内存表，在 `session/prompt` 时注入对应 `_meta.llm_binding`。
+  - 它通过 `initialize` 和 `session/new` 的 `_meta.llmBinding`（camelCase wire 字段；内部解码表 `box_agent.acp.wire_fields` 只接受 camelCase，混入 snake_case 键会报 `Expected ACP field llmBinding at request`）选择 profile 和模型：`{source:"profile", version:2, bindingId, profileId, profileRevision, routingMode:"manual", model, contextWindow, maxTokens}`。
+  - 实测在 `session/prompt` 的 `_meta.llmBinding` 中传新模型可以**按回合切模型**（错误响应 `_meta.errorDetails.model` 可验证生效）。
+  - `session/new` 响应只有 `{sessionId, _meta}`，没有模型列表；包装器给它补 `models: {currentModelId, availableModels}`，并拦截 T3 的 `set_model`/`set_config_option` 存到内存表，在 `session/prompt` 时注入对应 `_meta.llmBinding`。
   - `session/new._meta` 还需带 `permission_mode:"unrestricted_filesystem"`、`autoApprovePlan/skipPlanApproval: true`、`filesystem_policy`、`workspace_layout` 以贴近桌面端行为。
   - 模型目录 `/api/web/llm/v2/model_catalog` 的 `data.categories[type=chat].models` 给出 `model_name` 与 `visible`；`visible:false` 的内部 `raccoon-*` 模型（`raccoon-090dd3/19b265/405a1c`）在 T3 下拉中隐藏。模型名称可能随登录刷新变化，包装器按 `model-profiles.json` 最新 profile 动态生成列表与默认模型（优先 `sn-sensenova-6-9-flash` / `sn-sensenova-6-8-flash`）。
   - 环境：设 `USERPROFILE`、`PYTHONIOENCODING=utf-8`、`PYTHONUTF8=1`、`NO_PROXY=127.0.0.1,localhost`，并在存在时设置 `BOX_AGENT_PYTHON*`、`BOX_AGENT_NODE/NPM/NPX`、`PLAYWRIGHT_BROWSERS_PATH`、`BOX_AGENT_PLAYWRIGHT_MODULE_PATH`、`NODE_PATH`。

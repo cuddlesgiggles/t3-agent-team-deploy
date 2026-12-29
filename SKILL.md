@@ -80,7 +80,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | `workbuddyai` | WorkBuddy AI (国际版) | 同上，参数 `ai` | `Login-WorkBuddyAI.cmd`（workbuddy.ai） | 纯前端（C 端账号） | 隔离目录；模型建议显式选 `deepseek-v4.1-flash`；与国内版是两款产品、各自单账号 |
 | `teleagent` | TeleAgent (星辰) | `bridges/teleagent-acp.mjs` ↔ Go 内核 HTTP/SSE | 自动解密桌面版本地 token，无需重登 | 常规 | 数据隔离在 `providers/profiles/teleagent`；默认 `chat-pro`，可选 8 个模型 |
 | `dsh` | DeepSeek Harness (dsh) | `dsh-acp-launcher.mjs` 包装原生 `dsh acp` | 复用 `DSH_HOME` 登录与配置 | 常规 | 默认自动切 `deepseek-account/deepseek-flash`；技能池 `~/.dsh/skills` |
-| `raccoon` | 商汤小浣熊 (Raccoon) | `raccoon-acp-launcher.mjs` 包装官方 `box-agent-acp.exe` | 复用 `.box-agent/config/auth.json` | 纯前端（C 端账号） | 通过 `_meta.llm_binding` 注入 hosted profile；技能池 `~/.box-agent/skills` |
+| `raccoon` | 商汤小浣熊 (Raccoon) | `raccoon-acp-launcher.mjs` 包装官方 `box-agent-acp.exe` | 复用 `.box-agent/config/auth.json` | 纯前端（C 端账号） | 通过 `_meta.llmBinding`（camelCase ACP wire 字段）注入 hosted profile；技能池 `~/.box-agent/skills` |
 | `deveco` | DevEco Code (鸿蒙) | 直接运行 `deveco.exe acp` | `Login-DevEco.cmd` 登录华为 ID | 常规 | 首次接入默认 `enabled:false`；已登录并启用后 `deploy.mjs` 保留启用状态（不会重置为停用）；免费额度约 5 亿 token/天（社区数据，每分钟 50 次请求） |
 | `antigravity` | Antigravity (Google) | 官方 `agy.exe acp --process-per-session`（包装器） | `Login-Antigravity.cmd` 或 T3 中「Continue with Google」 | 常规 | 未登录时 T3 显示 `warning` / `unauthenticated`（模型仍列出）；**必须外网代理能通 Google OAuth** |
 | `phanthy` | PhanthyWork (Phanthy) | **默认** `bridges/phanthy-ui-acp.py` 桌面 UI 桥（Python + uiautomation：选工作区 → 新建/续开任务 → 输入框填提示词 → 点运行 → 读回复）；无 Python/uiautomation 时回退 `phanthy-codeo.exe acp` 旧方案 | 复用桌面版已登录账号；桌面端需保持运行 | **纯前端（严格受限）** | 官方云拒绝非桌面推理（403），故走界面层；免费号 CLI 会 402；只给任务、读回复，不改配置不并发 |
@@ -228,7 +228,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 
 - 架构原理、T3 热加载/探测机制、并行 Worktree/委派用法：读 `references/architecture.md`。
 - 多机协作（environment link、主控机选择、任务搭建、远端不可达排查）、技能机制、模型分级与纯前端委派清单：读 `references/collaboration.md`。
-- 各 Provider 逆向/协议细节（TeleAgent 加密与 HMAC、dsh configOptions、Raccoon llm_binding、WorkBuddy 认证存储等）：读 `references/provider-protocols.md`。
+- 各 Provider 逆向/协议细节（TeleAgent 加密与 HMAC、dsh configOptions、Raccoon llmBinding（camelCase wire 字段）、WorkBuddy 认证存储等）：读 `references/provider-protocols.md`。
 - 症状 → 原因 → 修复速查表：读 `references/troubleshooting.md`。
 - 需要单独重渲染某个脚本或查看模板占位符：查看 `scripts/templates/`（`{{T3_DIR}}`、`{{HOME}}`、`{{USER}}`、`{{ZCODE_DIR}}`、`{{RACCOON_DIR}}`、`{{BOX_HOME}}`、`{{OFFICE_RACCOON_DIR}}`、`{{DSH_BIN}}`、`{{DSH_HOME}}`、`{{TELEAGENT_DATA_DIR}}`、`{{TELEAGENT_CONFIG_DIR}}`、`{{TELEAGENT_CACHE_DIR}}`、`{{T3_APP_EXE}}`、`{{PHANTHY_APP_EXE_WIN}}`、`{{T3_CLI_EXE_FWD}}`、`{{T3_HOME_FWD}}` 等）。
 

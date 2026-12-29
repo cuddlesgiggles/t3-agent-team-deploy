@@ -42,7 +42,7 @@
 | WorkBuddy CN/AI | 桌面版内置 CLI 不支持 `--acp`；需锁定国内/国际站；token 存 `os.homedir()` 下易串号 | 独立 `codebuddy.exe --acp` + `codebuddy-edition-launcher.mjs`：过滤污染环境变量、注入隔离 `USERPROFILE` 与 `ACC_PRODUCT_CONFIG_PATH` 产品快照 |
 | TeleAgent | 内核是 Go HTTP/SSE 服务（OpenCode 魔改），无 ACP | `teleagent-acp.mjs`：stdin 二进制帧传 env、本地 HMAC 签名 HTTP、SSE 转发为 ACP chunk |
 | dsh | 原生 `dsh acp`，但默认模型指向失效的 API Key 渠道，且模型切换走 `configOptions` | `dsh-acp-launcher.mjs`：干净 env + 拦截 `session/new` 响应后自动 `session/set_config_option` 切到可用默认模型 |
-| 小浣熊 | 内置 `box-agent-acp.exe` 原生 ACP，但不支持 `set_model`，模型/鉴权靠 `_meta.llm_binding` | `raccoon-acp-launcher.mjs`：注入 `_meta.llm_binding`，把托管模型列表补进 `session/new` 响应，并在每回合 `session/prompt` 注入所选模型 |
+| 小浣熊 | 内置 `box-agent-acp.exe` 原生 ACP（Box-Agent 1.0.10），不支持 `set_model`，模型/鉴权靠 `_meta.llmBinding`（**camelCase wire 字段**，混入 snake_case 会被判 `Expected ACP field llmBinding at request`） | `raccoon-acp-launcher.mjs`：在 initialize/session/new/prompt 的 `_meta` 注入 camelCase `llmBinding`/`hostClientInfo`/`permissionMode`/`filesystemPolicy`/`workspaceLayout` 等，把托管模型列表补进 `session/new` 响应，并在每回合 `session/prompt` 注入所选模型 |
 | DevEco | 原生 `deveco.exe acp` | 直接配置，首次接入默认停用（已登录启用后保留） |
 | Antigravity | 官方 ACP 二进制是独立 `agy.exe`（317MB，不在桌面 IDE 内；桌面 IDE 只是 Electron 壳） | `deploy.mjs` 从 ACP Registry / Google 桶下载并校验 SHA256 到 `providers/antigravity/agy.exe`；`antigravity-acp-launcher.mjs` 干净 env 运行 `agy.exe acp --process-per-session`（支持 `AGY_PROXY_URL`） |
 | PhanthyWork | 核心 `phanthy-codeo.exe` 原生支持 `acp`；桌面版的 sidecar 私有 proof 签名是付费隔离墙 | `phanthy-acp-launcher.mjs` 包装 `phanthy-codeo.exe acp`（干净 env，复用 `~/.config/phanthy-codeo` 与 DB）；不伪造 sidecar 签名，套餐限制如实透传 |
