@@ -21,11 +21,26 @@ const MAGPIE_MODELS = [
   { modelId: 'trae-cn/kimi-k3.1-pro', name: 'magpie · Kimi K3.1 Pro (trae-cn)', description: 'magpie → trae-cn Kimi-K3.1-Pro（直连，可能限流）' },
   { modelId: 'trae-cn/deepseek-v4.1-flash-1214-max', name: 'magpie · DeepSeek-V4.1-Flash-1214 Max (trae-cn)', description: 'magpie → trae-cn DeepSeek-V4.1-Flash-1214 Max' },
 ];
-const ZCODE_MODEL_LIST = [
+const STATIC_MODEL_LIST = [
   { modelId: 'zcode-default', name: 'ZCode 默认模型 (magpie 默认)', description: 'Use the model configured in ZCode desktop / magpie default' },
   ...MAGPIE_MODELS,
 ];
-const KNOWN_MODELS = new Set(ZCODE_MODEL_LIST.map((m) => m.modelId));
+// 动态拉取 magpie 网关当前全部供应商模型（用户要求 zcode 下拉包含 magpie 所有模型）；失败时退回静态列表
+let ZCODE_MODEL_LIST = STATIC_MODEL_LIST;
+const modelListReady = (async () => {
+  try {
+    const res = await fetch('http://127.0.0.1:3425/v1/models', { headers: { 'x-api-key': 'magpie', authorization: 'Bearer magpie' } });
+    const j = await res.json();
+    const arr = (j.data || []).map((m) => ({ modelId: String(m.id), name: m.display_name ? `magpie · ${m.display_name} (${m.owned_by || ''})` : String(m.id), description: `magpie · owned_by=${m.owned_by || ''}` })).filter((m) => m.modelId);
+    if (arr.length) {
+      ZCODE_MODEL_LIST = [{ modelId: 'zcode-default', name: 'ZCode 默认模型 (magpie 默认)', description: 'Use the model configured in ZCode desktop / magpie default' }, ...arr];
+      process.stderr.write(`[zcode-bridge] 已加载 magpie 全部模型 ${arr.length} 个\n`);
+    }
+  } catch (e) {
+    process.stderr.write(`[zcode-bridge] 拉取 magpie 模型列表失败，使用静态列表: ${e?.message || e}\n`);
+  }
+})();
+const KNOWN_MODELS = new Set(STATIC_MODEL_LIST.map((m) => m.modelId));
 
 // 串行化「临时切模型 → 跑 CLI → 恢复」过程，避免同一桥进程内并发会话互相覆盖 defaultModelSelection
 let modelSwitchQueue = Promise.resolve();
@@ -202,6 +217,7 @@ async function handleRequest(msg) {
         break;
 
       case 'session/new': {
+        await Promise.race([modelListReady, new Promise((r) => setTimeout(r, 2500))]);
         const sessionId = 'zcode-' + randomUUID();
         const modeId = mapModeId(params?.modes?.currentModeId ?? params?.modeId ?? 'edit');
         sessions.set(sessionId, {
