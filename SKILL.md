@@ -23,6 +23,7 @@ T3_DIR/
 │   ├── scnet-acp.mjs            SCnet「计算服务」命名管道 <-> ACP 桥（流式+模型下拉+自动清场）
 │   ├── phanthy-ui-acp.py        PhanthyWork 桌面 UI 桥（Python + uiautomation，输入框 + 工作区识别）
 │   ├── zhipu-ui-acp.mjs         智谱清言桌面 UI 桥（Node + CDP 调试端口，驱动 agentmore.chatglm.cn 输入框 + 读回复）
+│   ├── traecn-ui-acp.mjs        Trae CN 桌面端 SOLO UI 桥（Node + CDP 调试端口 9334，驱动 Trae CN.exe SOLO 新任务 + 模型下拉 + 读回复）
 │   └── codebuddy-edition-login.mjs  WorkBuddy 双版本登录助手
 ├── providers/
 │   ├── codebuddy/codebuddy.exe  WorkBuddy 原生 ACP 二进制
@@ -56,7 +57,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | 参数 | 作用 |
 |---|---|
 | `--t3-dir <dir>` | 部署目录，默认 `E:\T3Code`；**未显式指定且默认路径不存在时，会自动在所有固定盘（C..Z）里找 `T3Code` 目录** |
-| `--only id1,id2` / `--skip id` | 只部署/跳过指定 Provider（`zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco,antigravity,phanthy,scnet,grok,zhipu,traecn`） |
+| `--only id1,id2` / `--skip id` | 只部署/跳过指定 Provider（`zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco,antigravity,phanthy,scnet,grok,zhipu,traecn,traecnui`） |
 | `--install-missing` | 自动 `npm i -g` 补装缺失的 dsh / 豆包 CLI；自动下载 CodeBuddy / Antigravity `agy.exe`；为 Phanthy UI 桥 `pip install uiautomation` |
 | `--no-download-agy` | 禁止自动下载 Antigravity `agy.exe`（约 317MB） |
 | `--no-download-t3` | 禁止自动下载 T3 Code |
@@ -69,7 +70,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 
 部署脚本执行流程：检测/安装 T3 Code → 准备 `runtime/node.exe` → 检测各 Agent 安装路径（**全固定盘扫描，不限定 C/D/E 盘**，含 Python / uiautomation）→ 解包 TeleAgent 内核并提取 OSCrypt 密钥 → **登录态复用检查**（T3 缓存 `ready` 或本机已有凭据即复用；WorkBuddy 隔离 profile 自动复制本机 auth `.info`；复用不到才标「需用户登录」）→ 渲染桥接器/启动器/登录脚本/产品快照/工作流/模型分级助手 → 合并写入 `home/userdata/settings.json` 的 `providerInstances`（补 `workflowsEnabled: true`，并按「缺省层级链」用本机可用 Provider 填/修 `defaultModelSelection`、`fallbackModelSelection`、`textGenerationModelSelection`）→ 生成 `多Agent使用说明.txt`（含第二节登录态复用结果与第八节缺省层级）→ 设置 `T3CODE_HOME` → 启动并校验各 Provider 状态缓存（summary 输出 `login reused:` / `need login:` 两行）。
 
-> **跨盘检测说明**：脚本用 `fixedDrives()` 枚举所有存在的盘符（C..Z），一次性建立「盘根 + 下一层（含 `Program Files`）」的目录索引，再按应用目录名匹配（如 `ZCode`、`teleagent`、`PhanthyWork`、`raccoon-ai`、`商汤小浣熊`、`scnet-client`、`grok`、`antigravity`、`WorkBuddyAI`/`workbuddy`、`chatglm`/`智谱清言`）。所以装在 `F:\Apps\ZCode`、`G:\Program Files\PhanthyWork`、`H:\teleagent`、`D:\ZP\chatglm` 都能识别；仍支持环境变量覆盖（`PHANTHY_ACP_EXE`、`PHANTHY_EXE`、`GROK_ACP_EXE`、`SCNET_APP_EXE`、`ANTIGRAVITY_ACP_EXE`、`ZHIPU_APP_EXE`、`ZHIPU_USER_DATA`、`T3_PYTHON`）和 `where` 兜底。跳过的系统目录：`Windows`、`Users`、`ProgramData`、`$Recycle.Bin`、`System Volume Information`、`node_modules` 等。
+> **跨盘检测说明**：脚本用 `fixedDrives()` 枚举所有存在的盘符（C..Z），一次性建立「盘根 + 下一层（含 `Program Files`）」的目录索引，再按应用目录名匹配（如 `ZCode`、`teleagent`、`PhanthyWork`、`raccoon-ai`、`商汤小浣熊`、`scnet-client`、`grok`、`antigravity`、`WorkBuddyAI`/`workbuddy`、`chatglm`/`智谱清言`）。所以装在 `F:\Apps\ZCode`、`G:\Program Files\PhanthyWork`、`H:\teleagent`、`D:\ZP\chatglm` 都能识别；仍支持环境变量覆盖（`PHANTHY_ACP_EXE`、`PHANTHY_EXE`、`GROK_ACP_EXE`、`SCNET_APP_EXE`、`ANTIGRAVITY_ACP_EXE`、`ZHIPU_APP_EXE`、`ZHIPU_USER_DATA`、`TRAECN_APP_EXE`、`TRAECN_USER_DATA`、`T3_PYTHON`）和 `where` 兜底。跳过的系统目录：`Windows`、`Users`、`ProgramData`、`$Recycle.Bin`、`System Volume Information`、`node_modules` 等。
 
 ## Provider 接入矩阵
 
@@ -88,6 +89,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | `scnet` | SCnet (超算互联网) | 自写 `bridges/scnet-acp.mjs` 直连客户端本地命名管道 RPC | 复用「计算服务」客户端登录态（未运行自动拉起） | 常规 | 31 个模型下拉（`SCNet-Max` 默认）、自动批准操作、退出清理 SCnet 会话；**推理需账户余额**（0 余额返回 402 `model.quota_exceeded`，桥接器自动输出中文充值提示） |
 | `grok` | Grok (xAI Build) | `grok agent stdio`（包装器设 `GROK_HOME` 与干净环境） | `Login-Grok.cmd` 登录 xAI 账号 | 纯前端（C 端账号） | 不要用 T3 内置 legacy `grok` 驱动（二进制硬编码禁用）；`grok-4.6`/`grok-4.5` + effort 下拉；**推理需代理能通 `auth.x.ai` 且 OAuth 未过期** |
 | `traecn` | Trae CN (magpie) | `bridges/trae-cn-acp.mjs`（动态拉 magpie `trae-cn/*` 全部模型并缓存，直调 `http://127.0.0.1:3425/v1/messages` SSE 流式，不经 zcode CLI；仅在 magpie 暴露 `trae-cn/*` 时接入） | 复用本机 magpie 网关鉴权 | 常规 | **默认停用（`enabled:false`）**：只是模型通道、不是 Trae CN agent（Trae CN 为 VSCode 系 IDE，无 ACP/headless CLI）；上游 `trae-cn/*` 自 2026-12-26 起全量 `429 U002 access_rejected` 必失败，恢复后加 `--enable-traecn` 重新部署或手动改 `enabled=true` |
+| `traecnui` | Trae CN (桌面端 SOLO) | `bridges/traecn-ui-acp.mjs` 桌面 UI 桥（Node 22 + CDP：`--remote-debugging-port=9334` 启动官方 `Trae CN.exe` → SOLO 新任务 → 模型下拉选模型（受限模型需会员，动态读取可用列表）→ 输入框填提示词点发送 → 读 `.turn__agent-message .markdown-renderer` 流式回传；跨进程文件锁串行） | 复用本机 Trae CN 桌面端登录态（`%APPDATA%\Trae CN`）；未登录需在 Trae CN 窗口人工登录 | **R 类（单窗口串行、人工在场）** | 走官方桌面端，绕开 magpie `trae-cn/*` 上游 4011 access_rejected（2026-12-26 起）；模型为 SOLO 界面模型（20 个可用，默认 `DeepSeek-V4.1-Flash-1214`；Kimi-K3.1-Pro/GLM-5.4 等受限项需会员）；若 Trae CN 已手动打开（无调试端口）需先完全退出，桥接器会自己带端口拉起 |
 | `zhipu` | 智谱清言 (Zhipu) | `bridges/zhipu-ui-acp.mjs` 桌面 UI 桥（Node 22 + CDP：以 `--remote-debugging-port=9333` 启动官方桌面端 → 新建/打开对话 → 选模型 → 输入框填提示词点发送 → 读 markdown 回复流式回传；跨进程文件锁串行） | 复用本机 C 端登录态（`%APPDATA%\ChatGLM\Network\Cookies` + 日志 token）；未登录用 `Login-Zhipu.cmd` 打开桌面端登录 | **纯前端（严格受限）** | 原生 UI 模型 `GLM-5.3-Flash`（默认）/ `GLM-5.3` / `GLM-5.4`（走桌面端界面、R 类串行），另自动拉取 magpie 网关（`http://127.0.0.1:3425/v1/models`，缓存 `home/caches/zhipu-magpie-models.json` + 3 次重试）全部模型（`<provider>/<model>` 形式，如 `auto/glm-5.3-flash`、`autoclaw-cn/zai_glm-5.4`）走 magpie HTTP `/v1/messages` 流式直调，不占 UI 锁；若用户手动开着智谱清言（无调试端口）需先完全退出，桥接器会自己带端口启动；只给任务、读回复，不改配置不并发 |
 
 > 「委派边界」含义见下文「风控与纯前端任务委派边界」。官方直连（API Key/官方 CLI 单账号）可常规委派；标注「纯前端」的账号只允许界面级任务委派。
@@ -238,7 +240,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 
 - `scripts/deploy.mjs`：一键检测 + 安装 + 配置 + 校验 + 冒烟测试主程序（全固定盘扫描 Agent 安装目录；按缺省层级链解析并回填默认/兜底/文本生成模型；`多Agent使用说明.txt` 自动生成第八节缺省层级）。
 - `scripts/extract-teleagent-key.py`：从 TeleAgent `Local State` 通过 Windows DPAPI 提取 OSCrypt AES 密钥（写 `.oscrypt-key`，不打印密钥/令牌明文）。
-- `scripts/templates/`：桥接器与启动器模板（`team-router-acp.mjs`、`zcode-acp.mjs`、`teleagent-acp.mjs`、`scnet-acp.mjs`、`codebuddy-edition-launcher.mjs`、`codebuddy-edition-login.mjs`、`dsh-acp-launcher.mjs`、`raccoon-acp-launcher.mjs`、`antigravity-acp-launcher.mjs`、`phanthy-acp-launcher.mjs`、`phanthy-ui-acp.py`、`zhipu-ui-acp.mjs`、`grok-acp-launcher.mjs`、`launch-t3-clean.mjs`、`t3-model-tier.mjs`、`t3-quota.mjs`、`tiered-delivery.ts`、`quick-task.ts`、`Login-*.cmd.tpl`、`Start-T3-Clean.cmd.tpl`）。占位符：`{{ANTIGRAVITY_AGY_EXE}}`、`{{PHANTHY_EXE}}`、`{{PHANTHY_APP_EXE_WIN}}`、`{{PYTHON_EXE}}`、`{{GROK_EXE}}`、`{{GROK_HOME}}`、`{{SCNET_APP_EXE}}`、`{{ZHIPU_APP_EXE_FWD}}`、`{{ZHIPU_APP_EXE_WIN}}`、`{{ZHIPU_USER_DATA_FWD}}`、`{{APPDATA_FWD}}`、`{{T3_CLI_EXE_FWD}}`、`{{T3_HOME_FWD}}`、`{{NODE_EXE_FWD}}` 及对应 `_WIN` 版本。
+- `scripts/templates/`：桥接器与启动器模板（`team-router-acp.mjs`、`zcode-acp.mjs`、`teleagent-acp.mjs`、`scnet-acp.mjs`、`codebuddy-edition-launcher.mjs`、`codebuddy-edition-login.mjs`、`dsh-acp-launcher.mjs`、`raccoon-acp-launcher.mjs`、`antigravity-acp-launcher.mjs`、`phanthy-acp-launcher.mjs`、`phanthy-ui-acp.py`、`zhipu-ui-acp.mjs`、`traecn-ui-acp.mjs`、`grok-acp-launcher.mjs`、`launch-t3-clean.mjs`、`t3-model-tier.mjs`、`t3-quota.mjs`、`tiered-delivery.ts`、`quick-task.ts`、`Login-*.cmd.tpl`、`Start-T3-Clean.cmd.tpl`）。占位符：`{{ANTIGRAVITY_AGY_EXE}}`、`{{PHANTHY_EXE}}`、`{{PHANTHY_APP_EXE_WIN}}`、`{{PYTHON_EXE}}`、`{{GROK_EXE}}`、`{{GROK_HOME}}`、`{{SCNET_APP_EXE}}`、`{{ZHIPU_APP_EXE_FWD}}`、`{{ZHIPU_APP_EXE_WIN}}`、`{{ZHIPU_USER_DATA_FWD}}`、`{{TRAECN_APP_EXE_FWD}}`、`{{TRAECN_USER_DATA_FWD}}`、`{{APPDATA_FWD}}`、`{{T3_CLI_EXE_FWD}}`、`{{T3_HOME_FWD}}`、`{{NODE_EXE_FWD}}` 及对应 `_WIN` 版本。
 - `assets/workbuddy-cn-product.json`、`assets/workbuddy-ai-product.json`：WorkBuddy 双版本产品端点快照，用于锁定站点与模型。
 
 ## 多机任务委派（主控机 `tools/t3-fleet.mjs`，两种模式）

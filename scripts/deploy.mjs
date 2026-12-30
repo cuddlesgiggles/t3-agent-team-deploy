@@ -4,7 +4,7 @@
 // writes T3 providerInstances settings and login scripts, and verifies readiness.
 //
 // Usage:
-//   node deploy.mjs [--t3-dir E:\T3Code] [--only zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco,antigravity,phanthy,scnet,grok,zhipu]
+//   node deploy.mjs [--t3-dir E:\T3Code] [--only zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco,antigravity,phanthy,scnet,grok,zhipu,traecnui]
 //                   [--skip id,id] [--home C:\Users\you] [--dry-run] [--no-download-t3] [--no-download-agy]
 //                   [--install-missing] [--no-set-env] [--launch] [--no-verify] [--smoke-test] [--json]
 //                   [--enable-traecn]
@@ -24,7 +24,7 @@ const ASSET_DIR = path.join(SKILL_ROOT, 'assets');
 
 const ALL_PROVIDERS = [
   'zcode', 'doubao', 'workbuddy', 'workbuddyai', 'teleagent', 'dsh', 'raccoon', 'deveco',
-  'antigravity', 'phanthy', 'scnet', 'grok', 'zhipu', 'traecn',
+  'antigravity', 'phanthy', 'scnet', 'grok', 'zhipu', 'traecn', 'traecnui',
 ];
 const DISPLAY_NAMES = {
   zcode: 'ZCode (GLM)',
@@ -41,6 +41,7 @@ const DISPLAY_NAMES = {
   grok: 'Grok (xAI Build)',
   zhipu: '智谱清言 (Zhipu)',
   traecn: 'Trae CN (magpie)',
+  traecnui: 'Trae CN (桌面端 SOLO)',
   team: 'Agent Team (路由)',
 };
 
@@ -848,6 +849,34 @@ function zhipuLoginEvidence(userData) {
   return { reused: false, evidence: '未找到智谱清言桌面端登录数据（%APPDATA%\\ChatGLM）' };
 }
 
+// ---- Trae CN 桌面端 (VSCode 系 Electron 壳，SOLO 模式；CDP 驱动官方桌面端，走 traecn-ui-acp.mjs) ----
+function traeCnDirs() {
+  return driveDirsFor(['Trae CN', 'TraeCN', 'Trae-CN'], {
+    extra: [
+      path.join(LOCALAPPDATA, 'Programs', 'Trae CN'), path.join(LOCALAPPDATA, 'Trae CN'),
+      'C:////Program Files\\Trae CN', 'C:////Program Files (x86)\\Trae CN',
+    ],
+  });
+}
+function detectTraeCnDesktop() {
+  const exeNames = ['Trae CN.exe'];
+  const candidates = [process.env.TRAECN_APP_EXE].filter(Boolean);
+  for (const d of traeCnDirs()) for (const n of exeNames) candidates.push(path.join(d, n));
+  let exe = null;
+  for (const c of candidates) if (isFile(c)) { exe = c; break; }
+  if (!exe) {
+    const hits = scanDrivesFor(/^Trae CN\.exe$/i, { maxDepth: 2 }).filter((p) => isFile(p));
+    if (hits.length) exe = hits[0];
+  }
+  if (!exe) return null;
+  let userData = process.env.TRAECN_USER_DATA || null;
+  if (!userData) {
+    const d = path.join(APPDATA, 'Trae CN');
+    userData = exists(d) ? d : d;
+  }
+  return { exe, userData };
+}
+
 // ---------------- 登录态复用（优先复用本机已有登录态，复用不到才让用户登录） ----------------
 
 function readCacheStatus(id) {
@@ -1048,6 +1077,13 @@ async function main() {
       addWarning('智谱清言：走桌面 UI 桥（bridges/zhipu-ui-acp.mjs，CDP 驱动官方桌面端，复用本机 C 端登录态；原生 UI 模型 GLM-5.3-Flash / GLM-5.3 / GLM-5.4，另自动加载 magpie 网关全部模型走 HTTP 直调）。属于 R 类受限客户端：只做纯前端任务委派，单账号、不并发、人工在场；桥接器会以 --remote-debugging-port=9333 启动桌面端——若智谱清言已由用户手动打开，请先完全退出再让桥接器启动。');
     }
   }
+  if (want('traecnui')) {
+    const td = detectTraeCnDesktop();
+    if (td) {
+      detected.traecnui = td;
+      addWarning('Trae CN 桌面端：走桌面 SOLO UI 桥（bridges/traecn-ui-acp.mjs，CDP 驱动官方桌面端，--remote-debugging-port=9334，复用本机 Trae CN 登录态；模型列表从界面动态读取，受限模型需会员）。属于 R 类受限客户端：单窗口串行、人工在场；首次需在 Trae CN 窗口登录；若 Trae CN 已手动打开（无调试端口），请先完全退出再让桥接器拉起。');
+    }
+  }
 
   // 3.5) 登录态复用检查：先看 T3 探测缓存（ready=已复用），再看本机已有凭据文件；都没有才标「需用户登录」
   const loginStatus = {};
@@ -1072,6 +1108,11 @@ async function main() {
     if (id === 'deveco') {
       if (cache && cache.status === 'ready') info = { state: 'reused', evidence: 'T3 探测 status=ready（已登录华为 ID，deploy 保留 enabled 现状）' };
       else info = { state: 'optional', evidence: '默认停用（首次接入 enabled:false），需要时双击 Login-DevEco.cmd 登录华为 ID 并改 enabled=true' };
+    } else if (id === 'traecnui') {
+      const ud = detected.traecnui.userData;
+      if (cache && cache.status === 'ready') info = { state: 'reused', evidence: 'T3 探测 status=ready（已复用本机 Trae CN 桌面端登录态）' };
+      else if (ud && exists(path.join(ud, 'Local Storage'))) info = { state: 'reused', evidence: `复用 Trae CN 桌面端数据（${ud}；需在 Trae CN 窗口保持登录）` };
+      else info = { state: 'need-login', evidence: '未找到 Trae CN 桌面端登录数据（%APPDATA%\\Trae CN），请先打开桌面端登录' };
     } else if (id === 'zhipu') {
       const evd = zhipuLoginEvidence(detected.zhipu.userData);
       if (cache && cache.status === 'ready') info = { state: 'reused', evidence: `T3 探测 status=ready（${evd.evidence}）` };
@@ -1177,6 +1218,8 @@ async function main() {
     ZHIPU_APP_EXE_FWD: detected.zhipu ? toFwd(detected.zhipu.exe) : '',
     ZHIPU_APP_EXE_WIN: detected.zhipu ? toWin(detected.zhipu.exe) : '',
     ZHIPU_USER_DATA_FWD: detected.zhipu ? toFwd(detected.zhipu.userData) : toFwd(path.join(APPDATA, 'ChatGLM')),
+    TRAECN_APP_EXE_FWD: detected.traecnui ? toFwd(detected.traecnui.exe) : '',
+    TRAECN_USER_DATA_FWD: detected.traecnui ? toFwd(detected.traecnui.userData) : toFwd(path.join(APPDATA, 'Trae CN')),
   };
 
   // bridges & launchers
@@ -1198,6 +1241,7 @@ async function main() {
   if (detected.scnet) writeRendered('scnet-acp.mjs', path.join(T3_DIR, 'bridges', 'scnet-acp.mjs'), vars);
   if (detected.grok) writeRendered('grok-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs'), vars);
   if (detected.zhipu) writeRendered('zhipu-ui-acp.mjs', path.join(T3_DIR, 'bridges', 'zhipu-ui-acp.mjs'), vars);
+  if (detected.traecnui) writeRendered('traecn-ui-acp.mjs', path.join(T3_DIR, 'bridges', 'traecn-ui-acp.mjs'), vars);
   if (detected.traecn) writeRendered('trae-cn-acp.mjs', path.join(T3_DIR, 'bridges', 'trae-cn-acp.mjs'), vars);
   if (appExe || args.dryRun) writeRendered('launch-t3-clean.mjs', path.join(T3_DIR, 'tools', 'launch-t3-clean.mjs'), vars);
 
@@ -1297,6 +1341,7 @@ async function main() {
   if (detected.scnet) entries.scnet = mkEntry('scnet', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'scnet-acp.mjs')]));
   if (detected.grok) entries.grok = mkEntry('grok', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs')]));
   if (detected.zhipu) entries.zhipu = mkEntry('zhipu', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'zhipu-ui-acp.mjs')]));
+  if (detected.traecnui) entries.traecnui = mkEntry('traecnui', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'traecn-ui-acp.mjs')]));
   // traecn 默认停用（上游 magpie trae-cn/* 自 2026-12-26 起全量 429 U002，必失败；且 Trae CN 无 ACP 不能当 agent 用）
   // 仅在显式 --enable-traecn 时启用；上游恢复后加该参数重新部署或手动改 enabled=true
   if (detected.traecn) entries.traecn = mkEntry('traecn', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'trae-cn-acp.mjs')]), args.enableTraecn);
@@ -1425,6 +1470,7 @@ async function main() {
     if (detected.grok) lines.push('- Grok (xAI Build)：走官方 `grok agent stdio`，默认 grok-4.6（可选 grok-4.5），T3 显示为 ready。注意：推理需能访问 auth.x.ai（外网代理有效）且 OAuth 未过期；若长时间无响应或鉴权失败，先保证代理可用再运行 Login-Grok.cmd 登录，或在包装器中设置 GROK_PROXY_URL 环境变量。');
     if (detected.traecn) lines.push('- Trae CN (magpie)：只是 Trae CN 的模型通道（bridges/trae-cn-acp.mjs 直连 magpie trae-cn/*），不是 Trae CN agent（Trae CN 为 VSCode 系 IDE，无 ACP/headless CLI）；上游自 2026-12-26 起全量 429 U002 不可用，故默认停用（enabled:false）；上游恢复后加 --enable-traecn 重新部署或手动把 settings.json 中 traecn.enabled 改 true。');
     if (detected.zhipu) lines.push('- 智谱清言 (Zhipu)：走桌面 UI 桥 bridges/zhipu-ui-acp.mjs（CDP 驱动官方桌面端 agentmore.chatglm.cn，复用本机 C 端登录态；原生 UI 模型 GLM-5.3-Flash / GLM-5.3 / GLM-5.4，另自动加载 magpie 网关全部模型走 HTTP 直调）。桥接器会自动以 --remote-debugging-port=9333 启动桌面端；若你已手动打开智谱清言（无调试端口），请先从托盘完全退出再使用。未登录时双击 Login-Zhipu.cmd 打开桌面端登录后重试。属于 R 类受限客户端：只做纯前端任务委派，单账号、不并发、人工在场。');
+    if (detected.traecnui) lines.push('- Trae CN (桌面端 SOLO)：走桌面 UI 桥 bridges/traecn-ui-acp.mjs（CDP 驱动官方桌面端 Trae CN.exe --remote-debugging-port=9334，复用本机 Trae CN 登录态；模型列表从 SOLO 界面动态读取，受限模型需会员解锁）。桥接器会自动拉起桌面端；若你已手动打开 Trae CN（无调试端口），请先完全退出再使用；未登录时先在 Trae CN 窗口登录账号。属于 R 类受限客户端：单窗口串行、人工在场。');
     lines.push('');
     lines.push('三、命令行并行 / 冒烟测试（需要 T3 桌面端已运行）');
     lines.push('------------------------------------------------------------');
