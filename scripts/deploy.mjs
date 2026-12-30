@@ -1310,6 +1310,12 @@ async function main() {
     try { settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch (e) { addWarning('现有 settings.json 解析失败，将备份后重写: ' + e.message); }
   }
   settings.providerInstances = { ...(settings.providerInstances || {}), ...entries };
+  // 历史遗留：旧版本曾把 traecn 写成 enabled:true（或手工写入）；即使本机 magpie 已无 trae-cn/* 模型、未检测到 traecn，
+  // 也默认强制停用，除非显式 --enable-traecn。
+  if (!args.enableTraecn && settings.providerInstances.traecn && settings.providerInstances.traecn.enabled !== false) {
+    settings.providerInstances.traecn.enabled = false;
+    log('[traecn] 已将 settings.json 中既有 traecn provider 置为 enabled:false（上游 U002 不可用；需要时加 --enable-traecn）');
+  }
   if (settings.workflowsEnabled === undefined) settings.workflowsEnabled = true;
   // 缺省层级：用本机实际可用的 Provider 填默认/兜底/文本生成模型（已配置但本机缺失的会被替换）
   {
