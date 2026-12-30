@@ -1,6 +1,6 @@
 ---
 name: t3-agent-team-deploy
-description: Deploy, migrate or repair a T3 Code multi-agent team on Windows by wiring locally installed AI agents — ZCode (GLM), 豆包 Doubao, WorkBuddy (国内版), WorkBuddy AI (国际版), TeleAgent (星辰), DeepSeek Harness (dsh), 商汤小浣熊 (Raccoon), Antigravity (Google), PhanthyWork (Phanthy, desktop UI bridge), 智谱清言 (Zhipu, CDP desktop UI bridge), SCnet (超算互联网), Grok (xAI Build) and DevEco Code — into T3 Code as ACP providers, with bridges/launchers, isolated profiles, login scripts, model-tier durable workflows (tiered-delivery / quick-task), multi-machine collaboration (t3 environment link, master-machine selection, task setup) and readiness verification. Use when asked to set up a T3 Code agent team, 一键部署 T3 多 Agent、把某个 Agent 接入 T3、修复/验证 T3 provider、复刻/迁移本机 T3 多 Agent 协作环境、或规划多机任务委派与任务搭建.
+description: Deploy, migrate or repair a T3 Code multi-agent team on Windows by wiring locally installed AI agents — ZCode (GLM), 豆包 Doubao, WorkBuddy (国内版), WorkBuddy AI (国际版), TeleAgent (星辰), DeepSeek Harness (dsh), 商汤小浣熊 (Raccoon), Antigravity (Google), PhanthyWork (Phanthy, desktop UI bridge), 智谱清言 (Zhipu, CDP desktop UI bridge), Trae CN (magpie gateway bridge), SCnet (超算互联网), Grok (xAI Build) and DevEco Code — into T3 Code as ACP providers, with bridges/launchers, isolated profiles, login scripts, model-tier durable workflows (tiered-delivery / quick-task), multi-machine collaboration (t3 environment link, master-machine selection, task setup) and readiness verification. Use when asked to set up a T3 Code agent team, 一键部署 T3 多 Agent、把某个 Agent 接入 T3、修复/验证 T3 provider、复刻/迁移本机 T3 多 Agent 协作环境、或规划多机任务委派与任务搭建.
 agent_created: true
 ---
 
@@ -56,7 +56,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | 参数 | 作用 |
 |---|---|
 | `--t3-dir <dir>` | 部署目录，默认 `E:\T3Code`；**未显式指定且默认路径不存在时，会自动在所有固定盘（C..Z）里找 `T3Code` 目录** |
-| `--only id1,id2` / `--skip id` | 只部署/跳过指定 Provider（`zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco,antigravity,phanthy,scnet,grok,zhipu`） |
+| `--only id1,id2` / `--skip id` | 只部署/跳过指定 Provider（`zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco,antigravity,phanthy,scnet,grok,zhipu,traecn`） |
 | `--install-missing` | 自动 `npm i -g` 补装缺失的 dsh / 豆包 CLI；自动下载 CodeBuddy / Antigravity `agy.exe`；为 Phanthy UI 桥 `pip install uiautomation` |
 | `--no-download-agy` | 禁止自动下载 Antigravity `agy.exe`（约 317MB） |
 | `--no-download-t3` | 禁止自动下载 T3 Code |
@@ -86,6 +86,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | `phanthy` | PhanthyWork (Phanthy) | **默认** `bridges/phanthy-ui-acp.py` 桌面 UI 桥（Python + uiautomation：选工作区 → 新建/续开任务 → 输入框填提示词 → 点运行 → 读回复）；无 Python/uiautomation 时回退 `phanthy-codeo.exe acp` 旧方案 | 复用桌面版已登录账号；桌面端需保持运行 | **纯前端（严格受限）** | 官方云拒绝非桌面推理（403），故走界面层；免费号 CLI 会 402；只给任务、读回复，不改配置不并发 |
 | `scnet` | SCnet (超算互联网) | 自写 `bridges/scnet-acp.mjs` 直连客户端本地命名管道 RPC | 复用「计算服务」客户端登录态（未运行自动拉起） | 常规 | 31 个模型下拉（`SCNet-Max` 默认）、自动批准操作、退出清理 SCnet 会话；**推理需账户余额**（0 余额返回 402 `model.quota_exceeded`，桥接器自动输出中文充值提示） |
 | `grok` | Grok (xAI Build) | `grok agent stdio`（包装器设 `GROK_HOME` 与干净环境） | `Login-Grok.cmd` 登录 xAI 账号 | 纯前端（C 端账号） | 不要用 T3 内置 legacy `grok` 驱动（二进制硬编码禁用）；`grok-4.6`/`grok-4.5` + effort 下拉；**推理需代理能通 `auth.x.ai` 且 OAuth 未过期** |
+| `traecn` | Trae CN (magpie) | `bridges/trae-cn-acp.mjs`（动态拉 magpie `trae-cn/*` 全部模型并缓存，直调 `http://127.0.0.1:3425/v1/messages` SSE 流式，不经 zcode CLI；仅在 magpie 暴露 `trae-cn/*` 时接入） | 复用本机 magpie 网关鉴权 | 常规 | 当前 magpie 的 trae-cn 上游常见 `U002 access_rejected`（见排障） |
 | `zhipu` | 智谱清言 (Zhipu) | `bridges/zhipu-ui-acp.mjs` 桌面 UI 桥（Node 22 + CDP：以 `--remote-debugging-port=9333` 启动官方桌面端 → 新建/打开对话 → 选模型 → 输入框填提示词点发送 → 读 markdown 回复流式回传；跨进程文件锁串行） | 复用本机 C 端登录态（`%APPDATA%\ChatGLM\Network\Cookies` + 日志 token）；未登录用 `Login-Zhipu.cmd` 打开桌面端登录 | **纯前端（严格受限）** | 原生 UI 模型 `GLM-5.3-Flash`（默认）/ `GLM-5.3` / `GLM-5.4`（走桌面端界面、R 类串行），另自动拉取 magpie 网关（`http://127.0.0.1:3425/v1/models`，缓存 `home/caches/zhipu-magpie-models.json` + 3 次重试）全部模型（`<provider>/<model>` 形式，如 `auto/glm-5.3-flash`、`autoclaw-cn/zai_glm-5.4`）走 magpie HTTP `/v1/messages` 流式直调，不占 UI 锁；若用户手动开着智谱清言（无调试端口）需先完全退出，桥接器会自己带端口启动；只给任务、读回复，不改配置不并发 |
 
 > 「委派边界」含义见下文「风控与纯前端任务委派边界」。官方直连（API Key/官方 CLI 单账号）可常规委派；标注「纯前端」的账号只允许界面级任务委派。

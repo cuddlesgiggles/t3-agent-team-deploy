@@ -35,6 +35,7 @@
 | `raccoon` | 商汤小浣熊 | 包装官方 `box-agent-acp.exe` | 复用 `.box-agent` 登录态 | B 纯前端 |
 | `grok` | Grok (xAI Build) | 原生 `grok agent stdio` | `Login-Grok.cmd`；需代理通 `auth.x.ai` 且 OAuth 未过期 | B 纯前端 |
 | `phanthy` | PhanthyWork | **桌面 UI 桥** `phanthy-ui-acp.py`（Python + uiautomation：选工作区 → 输入框 → 运行 → 读回复）；无 Python 时回退 CLI | 复用桌面账号并保持桌面端运行；免费档 CLI 会 402 | R 纯前端（严格） |
+| `traecn` | Trae CN (magpie) | `bridges/trae-cn-acp.mjs`（动态加载 magpie `trae-cn/*` 模型，HTTP SSE 直调） | 复用本机 magpie 网关 | A 常规（上游 U002 时不可用） |
 | `zhipu` | 智谱清言 (Zhipu) | **桌面 UI 桥** `zhipu-ui-acp.mjs`（Node 22 + CDP：`--remote-debugging-port=9333` 启动官方桌面端 → 新建/打开对话 → 选模型 → 输入框发送 → 读 markdown 回复流式回传；跨进程文件锁串行） | 复用本机 C 端登录态（`%APPDATA%\ChatGLM` Cookies + 日志 token）；`Login-Zhipu.cmd` 可打开桌面端登录；原生 UI 模型 GLM-5.3-Flash / GLM-5.3 / GLM-5.4（R 类串行）；另自动加载 magpie 网关全部模型（`<provider>/<model>`，缓存 `home/caches/zhipu-magpie-models.json`）经 magpie HTTP `/v1/messages` 流式直调，不占 UI 锁 | R 纯前端（严格，仅原生 3 个） |
 
 > 委派边界：**A 官方直连**可常规委派（规划/编码/测试/长任务/并行）；**B/R 受限客户端**只做纯前端任务委派。`claudeAgent` 已退出队伍（没有 opus 的第三方中转）；**magpie 网关模型只在 `zcode` 内考虑**（`zcode-default` 背后走 magpie，不单列 Provider）。

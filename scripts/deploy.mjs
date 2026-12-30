@@ -23,7 +23,7 @@ const ASSET_DIR = path.join(SKILL_ROOT, 'assets');
 
 const ALL_PROVIDERS = [
   'zcode', 'doubao', 'workbuddy', 'workbuddyai', 'teleagent', 'dsh', 'raccoon', 'deveco',
-  'antigravity', 'phanthy', 'scnet', 'grok', 'zhipu',
+  'antigravity', 'phanthy', 'scnet', 'grok', 'zhipu', 'traecn',
 ];
 const DISPLAY_NAMES = {
   zcode: 'ZCode (GLM)',
@@ -39,6 +39,7 @@ const DISPLAY_NAMES = {
   scnet: 'SCnet (超算互联网)',
   grok: 'Grok (xAI Build)',
   zhipu: '智谱清言 (Zhipu)',
+  traecn: 'Trae CN (magpie)',
   team: 'Agent Team (路由)',
 };
 
@@ -986,6 +987,16 @@ async function main() {
     const exe = detectDevEco();
     if (exe) detected.deveco = { exe };
   }
+  if (want('traecn')) {
+    try {
+      const r = await fetch('http://127.0.0.1:3425/v1/models', { signal: AbortSignal.timeout(2500), headers: { 'x-api-key': 'magpie', authorization: 'Bearer magpie' } });
+      if (r.ok) {
+        const j = await r.json();
+        const tc = (Array.isArray(j.data) ? j.data : []).filter((m) => String(m?.id || '').startsWith('trae-cn/'));
+        if (tc.length) detected.traecn = { magpie: true, models: tc.length };
+      }
+    } catch {}
+  }
   if (want('antigravity')) {
     const existingAgy = detectAntigravityExistingAgy();
     const ideInstalled = detectAntigravityIde();
@@ -1184,6 +1195,7 @@ async function main() {
   if (detected.scnet) writeRendered('scnet-acp.mjs', path.join(T3_DIR, 'bridges', 'scnet-acp.mjs'), vars);
   if (detected.grok) writeRendered('grok-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs'), vars);
   if (detected.zhipu) writeRendered('zhipu-ui-acp.mjs', path.join(T3_DIR, 'bridges', 'zhipu-ui-acp.mjs'), vars);
+  if (detected.traecn) writeRendered('trae-cn-acp.mjs', path.join(T3_DIR, 'bridges', 'trae-cn-acp.mjs'), vars);
   if (appExe || args.dryRun) writeRendered('launch-t3-clean.mjs', path.join(T3_DIR, 'tools', 'launch-t3-clean.mjs'), vars);
 
   // durable workflows (tiered-delivery / quick-task) + model tier helper
@@ -1282,6 +1294,7 @@ async function main() {
   if (detected.scnet) entries.scnet = mkEntry('scnet', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'scnet-acp.mjs')]));
   if (detected.grok) entries.grok = mkEntry('grok', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs')]));
   if (detected.zhipu) entries.zhipu = mkEntry('zhipu', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'zhipu-ui-acp.mjs')]));
+  if (detected.traecn) entries.traecn = mkEntry('traecn', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'trae-cn-acp.mjs')]));
   // Agent Team 路由 Provider（不依赖检测，始终接入；运行时按降级链解析可用 Provider）
   entries.team = mkEntry('team', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'team-router-acp.mjs')]));
 
