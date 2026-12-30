@@ -21,6 +21,7 @@
 | 小浣熊报 `403 当前账号无权访问该模型或接口` | 账号被平台禁用（`/model_catalog` 返回 `COMMON_USER_DISABLED`）或选了未开通/已下架模型 | 打开小浣熊桌面版换正常账号重登（刷新 `.box-agent\config\auth.json`）后重启 T3；模型选当前目录里存在的（如 `sn-sensenova-6-9-flash`） |
 | 小浣熊模型列表是旧的 / 缺新模型 | 桌面版登录后 `model-profiles.json` 更新但 T3 缓存未刷新 | 包装器会自动读取最新 profile；在 T3 里把 raccoon `enabled` 切 false/true 触发重探或重启 T3 |
 | 小浣熊 `session/set_model` 返回 -32601 / `Expected ACP field llmBinding at request` | box-agent 不支持该方法 | 由 `raccoon-acp-launcher.mjs` 拦截并在 `session/prompt._meta.llmBinding`（camelCase）注入所选模型（不要直接改 T3 配置直连 exe） |
+| DevEco 线程 run 显示 completed 但没有任何回复（deveco.log 报 `Response Reset by EdgeOne` / `No available channel for model ...`） | 本机 `DEEPSEEK_API_KEY`/`OPENAI_API_KEY`/`*_BASE_URL` 指向的第三方中转站无可用渠道，deveco 把 `deepseek/*`、`openai/*` 模型挂进列表并默认选 `openai/gpt-5.6-terra-pro` | 让 deveco 走 `providers/deveco-acp-launcher.mjs`（部署脚本默认），启动前剥掉 `DEEPSEEK_API_KEY/DEEPSEEK_BASE_URL/OPENAI_API_KEY/OPENAI_BASE_URL`，只用官方模型 `deveco/DeepSeek-V4.1-Flash-1214`；已开的旧线程用 `t3 thread configure <thread> --provider deveco --model deveco/DeepSeek-V4.1-Flash-1214` 切模型；中转恢复后可设 `DEVECO_KEEP_RELAY_ENV=1` |
 | DevEco 返回 `temporarily suspended due to multiple anomalous usage records` | 华为账号被平台风控封停 | 换未封禁华为号：`deveco providers logout deveco` → `Login-DevEco.cmd` 重登（新号登录后 `caches/deveco.json` 会变 ready，`deploy.mjs` 保留 `enabled:true`）；或等解封；封停期间改 `enabled:false` |
 | 改完 `settings.json` T3 没反应 | 同内容重写不触发 watcher | 改一处内容（切换 `enabled`）或重启 T3；确认 `T3CODE_HOME` 指向正确目录 |
 | `t3` 命令找不到或报连不上 server | 未设置 `T3CODE_HOME` 或 T3 桌面端未运行 | `setx T3CODE_HOME "E:\T3Code\home"` 并重开终端；先启动 T3 桌面端 |

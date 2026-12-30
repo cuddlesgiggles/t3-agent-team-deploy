@@ -28,7 +28,7 @@
 | `scnet` | SCnet (超算互联网) | 自写 ACP ↔ 客户端命名管道桥（31 模型下拉） | 复用「计算服务」客户端登录；推理需账户余额 | A 常规 |
 | `dsh` | DeepSeek Harness | 包装原生 `dsh acp` | 复用 `DSH_HOME`，自动切可用默认模型 | A 常规 |
 | `antigravity` | Antigravity (Google) | 官方 `agy.exe acp`（自动下载 + SHA256 校验） | `Login-Antigravity.cmd`；需外网代理通 Google OAuth | A 常规 |
-| `deveco` | DevEco Code (鸿蒙) | 原生 `deveco.exe acp` | `Login-DevEco.cmd` 登录华为 ID（首次接入默认停用，登录启用后部署保留启用状态） | A 常规 |
+| `deveco` | DevEco Code (鸿蒙) | `providers/deveco-acp-launcher.mjs` 启动 `deveco.exe acp`（剥掉第三方中转环境变量，只用官方模型 `deveco/DeepSeek-V4.1-Flash-1214` 并默认选中） | `Login-DevEco.cmd` 登录华为 ID（首次接入默认停用，登录启用后部署保留启用状态） | A 常规 |
 | `doubao` | 豆包 Doubao | 经 `doubao-acp-proxy.mjs` 代理 `doubao.exe acp serve`（剥离 mcpServers） | `Login-Doubao.cmd` 用豆包/飞书 App 扫码 | B 纯前端 |
 | `workbuddy` | WorkBuddy (国内版) | `codebuddy.exe --acp` + 隔离启动器 | `Login-WorkBuddy.cmd`（workbuddy.cn） | B 纯前端 |
 | `workbuddyai` | WorkBuddy AI (国际版) | 同上（`ai` 参数） | `Login-WorkBuddyAI.cmd`（workbuddy.ai） | B 纯前端 |

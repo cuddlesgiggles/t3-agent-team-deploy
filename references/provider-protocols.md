@@ -106,6 +106,7 @@
 - 可执行文件 `%USERPROFILE%\.local\bin\deveco.exe`（v2.x）；原生 ACP：`deveco.exe acp`；`authMethodId: "opencode-login"`。
 - 登录：`deveco providers login -p deveco`（注意是位置参数）；注销：`deveco providers logout deveco`；凭据在 `%USERPROFILE%\.local\share\deveco\auth.json`（可用 `XDG_DATA_HOME` 重定向）。
 - `session/new` 不返回 `models.availableModels`，模型选择不走标准 `session/set_model`。
+- 由 `providers/deveco-acp-launcher.mjs` 启动（剥掉 `DEEPSEEK_API_KEY/DEEPSEEK_BASE_URL/OPENAI_API_KEY/OPENAI_BASE_URL` 第三方中转环境变量）：存在这些变量时 deveco 会挂出 `deepseek/*`、`openai/*` 第三方模型并默认选 `openai/gpt-5.6-terra-pro`，中转无渠道时线程 run 显示 completed 却无回复；剥掉后只保留官方模型 `deveco/DeepSeek-V4.1-Flash-1214` 并默认选中。`DEVECO_KEEP_RELAY_ENV=1` 可保留原环境变量。
 - 若提示账号被平台封停（`Your account has been temporarily suspended due to multiple anomalous usage records`），只能换号或等解封；部署默认 `enabled:false`。
 
 ## 8. Antigravity（Google，`agy.exe` v1.6.2）
