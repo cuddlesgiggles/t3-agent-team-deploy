@@ -18,6 +18,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { PAGE_PLUGIN_SOURCE } from './plugins/zhipu-md-reader.mjs';
 
 const ZHIPU_APP_EXE = process.env.ZHIPU_APP_EXE || '{{ZHIPU_APP_EXE_FWD}}';
 const ZHIPU_USER_DATA = process.env.ZHIPU_USER_DATA || '{{ZHIPU_USER_DATA_FWD}}';
@@ -253,12 +254,22 @@ async function ensureConnected() {
   await c.connect();
   cdpClient = c;
   const readyDeadline = Date.now() + 25000;
+  let ready = false;
   while (Date.now() < readyDeadline) {
     try {
       const ok = await c.evalJs(`document.readyState === 'complete' && !!document.querySelector('textarea.el-textarea__inner')`);
-      if (ok) return c;
+      if (ok) { ready = true; break; }
     } catch {}
     await sleep(600);
+  }
+  if (ready) {
+    // 安装 Markdown 回执插件（DOM → Markdown 序列化器；页面重载后由 getState 惰性重装）
+    try {
+      await c.evalJs(PAGE_PLUGIN_SOURCE, 8000);
+    } catch (e) {
+      logErr('md reader plugin install failed:', e?.message || String(e));
+    }
+    return c;
   }
   let hasTa = false;
   try { hasTa = await c.evalJs(`!!document.querySelector('textarea.el-textarea__inner')`); } catch {}
@@ -294,11 +305,22 @@ const JS = {
     const modelBtn = document.querySelector('.think-mode-button');
     const items = [...document.querySelectorAll('.assistant-message-item')];
     const last = items[items.length - 1];
+    const generating = !!(send && String(send.className).includes('--stop'));
     let lastText = '';
+    let lastTextStable = '';
     if (last) {
-      // 只取「答案」块：排除思考过程块（.part-bubble-container.is-full-width / task-process-* / 带 think 的容器）
-      const mds = [...last.querySelectorAll('.markdown-body')].filter((m) => !m.closest('.is-full-width, [class*=task-process], [class*=think], [class*=reason]'));
-      lastText = mds.length ? mds.map((e) => e.innerText || '').join('\\n') : '';
+      const reader = window.__zhipuMdReader;
+      if (reader && typeof reader.extractStableFromAssistantItem === 'function') {
+        // Markdown 回执插件：DOM → 规范 Markdown（标题/加粗/列表/代码块/表格/引用）
+        const r = reader.extractStableFromAssistantItem(last, generating);
+        lastText = r.full || '';
+        lastTextStable = r.stable || '';
+      } else {
+        // 只取「答案」块：排除思考过程块（.part-bubble-container.is-full-width / task-process-* / 带 think 的容器）
+        const mds = [...last.querySelectorAll('.markdown-body')].filter((m) => !m.closest('.is-full-width, [class*=task-process], [class*=think], [class*=reason]'));
+        lastText = mds.length ? mds.map((e) => e.innerText || '').join('\\n') : '';
+        lastTextStable = generating ? '' : lastText;
+      }
     }
     const convId = (location.pathname.match(/\\/chat\\/general\\/([0-9a-fA-F]+)/) || [])[1] || '';
     return {
@@ -308,12 +330,14 @@ const JS = {
       hasTextarea: !!ta,
       rows: document.querySelectorAll('.chat-list__message-row').length,
       assistantCount: items.length,
-      generating: !!(send && String(send.className).includes('--stop')),
+      generating,
       sendDisabled: !!(send && String(send.className).includes('--disabled')),
       sendExists: !!send,
       modelText: modelBtn ? String(modelBtn.innerText || '').replace(/\\n/g, ' ') : '',
       convId,
       lastText,
+      lastTextStable,
+      mdPlugin: !!window.__zhipuMdReader,
     };
   })()`,
 
@@ -389,7 +413,12 @@ const openConversationJs = (convId) => `(() => {
 })()`;
 
 async function getState() {
-  return ev(JS.state);
+  const st = await ev(JS.state);
+  if (st && st.mdPlugin !== true) {
+    // 页面刷新/跳转后插件丢失时惰性重装，下一轮轮询生效
+    try { await ev(PAGE_PLUGIN_SOURCE, 8000); } catch {}
+  }
+  return st;
 }
 
 async function waitFor(predicate, timeoutMs, intervalMs = 500) {
@@ -626,18 +655,39 @@ async function runPrompt(session, text) {
     if (!session.convId && st.convId) session.convId = st.convId;
     if (st.assistantCount > before.assistantCount) {
       gotReply = true;
-      const t = st.lastText || '';
-      if (t !== lastText) {
-        if (t.startsWith(lastText)) {
-          sendTextChunk(session.id, t.slice(lastText.length));
+      const full = st.lastText || '';
+      // 流式阶段只发送已完成的 Markdown 顶层块（lastTextStable），保证追加到 T3 的文本
+      // 始终是最终结果的严格前缀；生成结束后再一次性补齐剩余部分。
+      const emit = st.generating ? (st.lastTextStable || '') : full;
+      if (emit) {
+        if (emit.startsWith(lastText)) {
+          if (emit.length > lastText.length) {
+            sendTextChunk(session.id, emit.slice(lastText.length));
+            lastText = emit;
+          }
+        } else if (!lastText) {
+          sendTextChunk(session.id, emit);
+          lastText = emit;
         } else {
-          sendTextChunk(session.id, (lastText ? '\n' : '') + t);
+          logErr('markdown stream changed non-prefix; waiting for final sync');
         }
-        lastText = t;
       }
-      if (!st.generating && t.trim()) {
+      if (!st.generating && full.trim()) {
         stable++;
-        if (stable >= 2) break;
+        if (stable >= 2) {
+          if (full.startsWith(lastText)) {
+            if (full.length > lastText.length) {
+              sendTextChunk(session.id, full.slice(lastText.length));
+              lastText = full;
+            }
+          } else if (!lastText) {
+            sendTextChunk(session.id, full);
+            lastText = full;
+          } else {
+            logErr('final markdown is not a prefix of streamed text; keeping streamed blocks');
+          }
+          break;
+        }
       } else {
         stable = 0;
       }
@@ -660,7 +710,7 @@ async function handleRequest(msg) {
       case 'initialize':
         reply(id, {
           protocolVersion: 1,
-          agentInfo: { name: '智谱清言 (via T3 UI bridge)', version: '2.0.9' },
+          agentInfo: { name: '智谱清言 (via T3 UI bridge)', version: '2.1.0' },
           agentCapabilities: {
             loadSession: false,
             promptCapabilities: { text: true, image: false, audio: false, embeddedContext: true },

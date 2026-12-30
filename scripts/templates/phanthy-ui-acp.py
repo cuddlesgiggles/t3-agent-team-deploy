@@ -11,7 +11,10 @@ Windows UI Automation, exactly like a person using the input box:
   2. start a new task or reopen the task created for this ACP session,
   3. type the prompt into the input box and press 运行,
   4. wait until the reply is marked 已完成,
-  5. read the reply text and stream it back as agent_message_chunk.
+  5. read the reply as raw Markdown: click the reply's built-in "Copy reply"
+     button and read the system clipboard (the app copies the original Markdown
+     source), falling back to UIA text extraction when the clipboard is unavailable,
+  6. stream the Markdown back as agent_message_chunk.
 
 ACP methods: initialize, session/new, session/set_model, session/set_config_option,
 session/prompt, session/cancel, session/close, session/delete.
@@ -76,6 +79,93 @@ def log(*args):
         sys.stderr.flush()
     except Exception:
         pass
+
+
+# --------------------------------------------------------------------------
+# Clipboard helpers (read raw Markdown copied by PhanthyWork's "Copy reply")
+# --------------------------------------------------------------------------
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+
+kernel32 = ctypes.windll.kernel32
+user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+user32.OpenClipboard.restype = wt.BOOL
+user32.CloseClipboard.restype = wt.BOOL
+user32.EmptyClipboard.restype = wt.BOOL
+user32.GetClipboardData.argtypes = [ctypes.c_uint]
+user32.GetClipboardData.restype = ctypes.c_void_p
+user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+user32.SetClipboardData.restype = ctypes.c_void_p
+kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+kernel32.GlobalUnlock.restype = wt.BOOL
+kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+kernel32.GlobalAlloc.restype = ctypes.c_void_p
+
+
+def _open_clipboard(retries=25, delay=0.04):
+    for _ in range(retries):
+        try:
+            if user32.OpenClipboard(None):
+                return True
+        except Exception:
+            pass
+        time.sleep(delay)
+    return False
+
+
+def read_clipboard_text():
+    """Return clipboard unicode text, or None when unavailable / non-text."""
+    if not _open_clipboard():
+        return None
+    try:
+        h = user32.GetClipboardData(CF_UNICODETEXT)
+        if not h:
+            return None
+        ptr = kernel32.GlobalLock(ctypes.c_void_p(h))
+        if not ptr:
+            return None
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(ctypes.c_void_p(h))
+    except Exception:
+        return None
+    finally:
+        try:
+            user32.CloseClipboard()
+        except Exception:
+            pass
+
+
+def write_clipboard_text(text):
+    """Put unicode text on the clipboard (best effort)."""
+    data = (str(text) + "\0").encode("utf-16-le")
+    if not _open_clipboard():
+        return False
+    try:
+        user32.EmptyClipboard()
+        h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        if not h:
+            return False
+        ptr = kernel32.GlobalLock(ctypes.c_void_p(h))
+        if not ptr:
+            return False
+        try:
+            ctypes.memmove(ptr, data, len(data))
+        finally:
+            kernel32.GlobalUnlock(ctypes.c_void_p(h))
+        if not user32.SetClipboardData(CF_UNICODETEXT, ctypes.c_void_p(h)):
+            return False
+        return True
+    except Exception:
+        return False
+    finally:
+        try:
+            user32.CloseClipboard()
+        except Exception:
+            pass
 
 
 # --------------------------------------------------------------------------
@@ -569,6 +659,57 @@ def extract_reply(ctrl, done_btn, min_y=0):
     return "\n".join(out).strip()
 
 
+def copy_reply_markdown(ctrl, top=None):
+    """Read the reply's original Markdown via the built-in "Copy reply" button.
+
+    PhanthyWork renders assistant_text as Markdown (DOM -> HTML) and its
+    "Copy reply" action writes the raw Markdown source (message.content) to the
+    system clipboard. Clicking it and reading the clipboard therefore preserves
+    headings / bold / lists / fenced code blocks / tables exactly, unlike the
+    flattened UIA TextControl names. Returns "" when unavailable so the caller
+    can fall back to extract_reply().
+    """
+    try:
+        btns = find_button(ctrl, exact="Copy reply")
+    except Exception:
+        btns = []
+    if not btns:
+        return ""
+    # The newest reply's action bar is the lowest one on screen.
+    best = None
+    best_top = -1
+    for b in btns:
+        try:
+            r = b.BoundingRectangle
+            if r.right <= r.left or r.bottom <= r.top:
+                continue
+            if r.top > best_top:
+                best, best_top = b, r.top
+        except Exception:
+            continue
+    if best is None:
+        return ""
+    old = read_clipboard_text()
+    if not click_button(best, top):
+        return ""
+    deadline = time.time() + 3.0
+    text = ""
+    while time.time() < deadline:
+        time.sleep(0.12)
+        cur = read_clipboard_text()
+        if cur is not None and cur.strip():
+            if old is None or cur != old:
+                text = cur
+                break
+    # Restore the user's previous clipboard text (best effort, text only).
+    if text and old is not None and old != text:
+        try:
+            write_clipboard_text(old)
+        except Exception:
+            pass
+    return text.strip("\n") if text else ""
+
+
 def send_and_wait(session, text):
     """Drive the desktop UI: set prompt, press 运行, wait for completion, return reply text."""
     with ui_lock:
@@ -715,7 +856,16 @@ def send_and_wait(session, text):
             last_done_btn = dbs[-1]
         reply = ""
         if last_done_btn is not None:
-            reply = extract_reply(ctrl, last_done_btn)
+            # Prefer the raw Markdown from "Copy reply" (keeps headings / bold /
+            # lists / code fences / tables); fall back to flattened UIA text.
+            try:
+                reply = copy_reply_markdown(ctrl, top)
+                if reply:
+                    log("已通过 Copy reply 获取 Markdown 回执（%d 字符）" % len(reply))
+            except Exception as exc:
+                log("Copy reply 读取 Markdown 失败，回退 UIA 文本:", exc)
+            if not reply:
+                reply = extract_reply(ctrl, last_done_btn)
         if not reply:
             # last resort: scan texts for error notices
             texts = [name_of(c) for c in walk(ctrl, lambda c: c.ControlTypeName == "TextControl", 18, 1500)]

@@ -1240,7 +1240,10 @@ async function main() {
   if (detected.phanthy && detected.phanthy.python && detected.phanthy.appExe) writeRendered('phanthy-ui-acp.py', path.join(T3_DIR, 'bridges', 'phanthy-ui-acp.py'), vars);
   if (detected.scnet) writeRendered('scnet-acp.mjs', path.join(T3_DIR, 'bridges', 'scnet-acp.mjs'), vars);
   if (detected.grok) writeRendered('grok-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs'), vars);
-  if (detected.zhipu) writeRendered('zhipu-ui-acp.mjs', path.join(T3_DIR, 'bridges', 'zhipu-ui-acp.mjs'), vars);
+  if (detected.zhipu) {
+    writeRendered('zhipu-md-reader.mjs', path.join(T3_DIR, 'bridges', 'plugins', 'zhipu-md-reader.mjs'), vars);
+    writeRendered('zhipu-ui-acp.mjs', path.join(T3_DIR, 'bridges', 'zhipu-ui-acp.mjs'), vars);
+  }
   if (detected.traecnui) {
     writeRendered('traecn-md-reader.mjs', path.join(T3_DIR, 'bridges', 'plugins', 'traecn-md-reader.mjs'), vars);
     writeRendered('traecn-ui-acp.mjs', path.join(T3_DIR, 'bridges', 'traecn-ui-acp.mjs'), vars);
