@@ -40,14 +40,13 @@ const ROUTER_PROVIDERS = new Set(['team']);
 
 export const TIER_CHAINS = {
   S: {
-    label: 'S 最强（规划最优先 kimi-k3.1：teleagent → zcode/auto → minimax-m4 → ds1214 → deveco；已移除 scnet）',
+    label: 'S 最强（规划最优先 kimi-k3.1：teleagent → zcode/GLM-5.4 → zcode/group-kimik3 → zcode/doubao-ds → deveco；已移除 scnet）',
     chain: [
-      // A 类官方直连：ds1214 → kimi-k3.1 → zcode magpie（Kimi / MiniMax-M4 / ds1214）
-      // A 类官方直连：Kimi-K3.1 规划最优先（teleagent → zcode/auto），再 MiniMax-M4 → ds1214 → deveco
+      // A 类官方直连：Kimi-K3.1 规划最优先（teleagent → zcode/GLM-5.4 → group-kimik3 → doubao-ds → deveco）
       { instanceId: 'teleagent', model: 'kimi-k3.1-pro-a', risk: 'A' },
-      { instanceId: 'zcode', model: 'auto/kimi-k3.1-pro', risk: 'A' },
-      { instanceId: 'zcode', model: 'trae-cn/minimax-m4-max', risk: 'A' },
-      { instanceId: 'zcode', model: 'trae-cn/deepseek-v4.1-flash-1214', risk: 'A' },
+      { instanceId: 'zcode', model: 'autoclaw-cn/zai_glm-5.4', risk: 'A' },
+      { instanceId: 'zcode', model: 'group/kimik3', risk: 'A' },
+      { instanceId: 'zcode', model: 'doubao/deepseek-v4-1-flash', risk: 'A' },
       { instanceId: 'deveco', model: 'deveco/DeepSeek-V4.1-Flash-1214', risk: 'A' },
       // B 类受限客户端兜底（同一组模型家族，按 Provider 分组）
       { instanceId: 'workbuddyai', model: 'kimi-k3.1-pro', risk: 'B' },

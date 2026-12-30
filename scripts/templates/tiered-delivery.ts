@@ -7,7 +7,7 @@
 //
 // 默认分级（与本机 2026-12 实测可用模型一致；缺省场景请用 t3-model-tier.mjs workflow 启动，
 // 它会把按「降级链」解析出的本机可用模型填进 planModel/executeModel/reviewModel/summaryModel）：
-//   S 档 最强规划最优先 kimi-k3.1：teleagent / kimi-k3.1-pro-a（备选 zcode/auto/kimi-k3.1-pro → trae-cn/minimax-m4-max → trae-cn/deepseek-v4.1-flash-1214 → deveco/DeepSeek-V4.1-Flash-1214）
+//   S 档 最强规划最优先 kimi-k3.1：teleagent / kimi-k3.1-pro-a（备选 zcode/autoclaw-cn/zai_glm-5.4 → zcode/group/kimik3 → zcode/doubao/deepseek-v4-1-flash → deveco/DeepSeek-V4.1-Flash-1214）
 //   M 档 中等：teleagent / chat-pro
 //   L 档 低耗：teleagent / chat-nano
 // 说明：claudeAgent 已退出队伍（无 opus 第三方中转）；magpie 网关模型只在 zcode 内考虑。

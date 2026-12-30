@@ -10,16 +10,58 @@ import path from 'node:path';
 const NODE_EXE = process.env.ZCODE_BRIDGE_NODE_EXE || '{{T3_DIR}}/runtime/node.exe';
 const ZCODE_CJS = process.env.ZCODE_BRIDGE_CLI_ENTRY || '{{ZCODE_DIR}}/resources/glm/zcode.cjs';
 const BUILTIN_CONFIG = process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE || '{{ZCODE_DIR}}/resources/config/provider/zcode-builtin.json';
+// T3 专用隔离用户目录：ZCode CLI 默认加载 ~/.agents/skills 下 1200+ 个共享 skill，
+// 会把每次 --prompt 请求撑到 ~21 万 tokens（30~90 秒）。隔离后只带 ~/.zcode/skills（约 176 个），
+// 实测 2.3 万 tokens / 14 秒。同时把 defaultModelSelection 的临时改写限制在隔离副本，不碰用户真实配置。
+const ZCODE_T3_HOME = process.env.ZCODE_T3_HOME || '{{T3_DIR}}/home/zcode-t3';
+const REAL_ZCODE_DIR = path.join(os.homedir(), '.zcode');
+const T3_ZCODE_DIR = path.join(ZCODE_T3_HOME, '.zcode');
+function copyIfExists(src, dst) {
+  try {
+    if (!fs.existsSync(src)) return;
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst);
+  } catch (e) { process.stderr.write(`[zcode-bridge] 同步 ${path.basename(src)} 失败: ${e?.message || e}\n`); }
+}
+function copyIfNewer(src, dst) {
+  try {
+    if (!fs.existsSync(src)) return;
+    if (fs.existsSync(dst) && fs.statSync(dst).mtimeMs >= fs.statSync(src).mtimeMs) return;
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst);
+  } catch {}
+}
+(function syncT3Home() {
+  try {
+    const v2 = path.join(T3_ZCODE_DIR, 'v2');
+    fs.mkdirSync(v2, { recursive: true });
+    // provider_config.json / setting.json 以真实配置为准（用户改模型列表后桥自动跟随）
+    for (const f of ['provider_config.json', 'setting.json', 'coding-plan-cache.json']) {
+      copyIfExists(path.join(REAL_ZCODE_DIR, 'v2', f), path.join(v2, f));
+    }
+    // credentials 可能被 CLI 在隔离目录里刷新，只在真实文件更新时覆盖
+    copyIfNewer(path.join(REAL_ZCODE_DIR, 'v2', 'credentials.json'), path.join(v2, 'credentials.json'));
+    copyIfExists(path.join(REAL_ZCODE_DIR, 'AGENTS.md'), path.join(T3_ZCODE_DIR, 'AGENTS.md'));
+    // 只带用户 ZCode 专属 skills；不复制 ~/.agents/skills（1200+ 共享技能）
+    const realSkills = path.join(REAL_ZCODE_DIR, 'skills');
+    const t3Skills = path.join(T3_ZCODE_DIR, 'skills');
+    if (fs.existsSync(realSkills) && !fs.existsSync(t3Skills)) {
+      fs.cpSync(realSkills, t3Skills, { recursive: true });
+    }
+  } catch (e) { process.stderr.write(`[zcode-bridge] 初始化隔离目录失败: ${e?.message || e}\n`); }
+})();
 // ZCode CLI 没有 --model 参数：每次无头调用默认取个人 provider_config.json 的 modelOrder 首个模型。
-// 这里通过在调用期间临时写入 personal provider_config.json 的 defaultModelSelection 来指定 magpie 模型，结束后恢复原值。
-const PERSONAL_CONFIG = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG || path.join(os.homedir(), '.zcode', 'v2', 'provider_config.json');
+// 这里通过在调用期间临时写入隔离副本的 defaultModelSelection 来指定 magpie 模型，结束后恢复原值。
+const PERSONAL_CONFIG = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG || path.join(T3_ZCODE_DIR, 'v2', 'provider_config.json');
 const MAGPIE_MODELS = [
-  { modelId: 'auto/kimi-k3.1-pro', name: 'magpie · Kimi K3.1 Pro (auto)', description: 'magpie 网关路由 Kimi-K3.1（当前走 trae-cn）' },
-  { modelId: 'trae-cn/minimax-m4-max', name: 'magpie · MiniMax-M4 (trae-cn)', description: 'magpie → trae-cn MiniMax-M4 Max' },
-  { modelId: 'trae-cn/deepseek-v4.1-flash-1214', name: 'magpie · DeepSeek-V4.1-Flash-1214 (trae-cn)', description: 'magpie → trae-cn DeepSeek-V4.1-Flash-1214' },
-  { modelId: 'minimax-code/MiniMax-M3.1-Flash', name: 'magpie · MiniMax-M3.1-Flash (minimax-code)', description: 'magpie → minimax-code MiniMax-M3.1-Flash（L 档低耗）' },
-  { modelId: 'trae-cn/kimi-k3.1-pro', name: 'magpie · Kimi K3.1 Pro (trae-cn)', description: 'magpie → trae-cn Kimi-K3.1-Pro（直连，可能限流）' },
-  { modelId: 'trae-cn/deepseek-v4.1-flash-1214-max', name: 'magpie · DeepSeek-V4.1-Flash-1214 Max (trae-cn)', description: 'magpie → trae-cn DeepSeek-V4.1-Flash-1214 Max' },
+  { modelId: 'autoclaw-cn/zai_glm-5.4', name: 'magpie · GLM-5.4 (autoclaw-cn)', description: '已验证可用 · magpie → autoclaw-cn' },
+  { modelId: 'officeace/glm-5.3-flash', name: 'magpie · GLM-5.3-Flash (officeace)', description: '已验证可用 · magpie → officeace' },
+  { modelId: 'group/free', name: 'magpie · 免费组 (group/free)', description: '已验证可用 · magpie → group/free' },
+  { modelId: 'doubao/deepseek-v4-1-flash', name: 'magpie · DeepSeek-V4.1-Flash (doubao)', description: '已验证可用 · magpie → doubao' },
+  { modelId: 'intern-inkstone/deepseek-v4.1-flash-1214', name: 'magpie · DeepSeek-V4.1-Flash-1214 (intern-inkstone)', description: '已验证可用 · magpie → intern-inkstone' },
+  { modelId: 'sensenova-token-plan/deepseek-flash', name: 'magpie · DeepSeek-Flash (sensenova)', description: '已验证可用 · ZCode 桌面默认同款' },
+  { modelId: 'minimax-code/MiniMax-M3.1-Flash', name: 'magpie · MiniMax-M3.1-Flash', description: '已验证可用 · L 档低耗' },
+  { modelId: 'astudio/spark-x2.6', name: 'magpie · Spark-X2.6 (astudio)', description: '已验证可用' },
 ];
 const STATIC_MODEL_LIST = [
   { modelId: 'zcode-default', name: 'ZCode 默认模型 (magpie 默认)', description: 'Use the model configured in ZCode desktop / magpie default' },
@@ -30,15 +72,39 @@ const STATIC_MODEL_LIST = [
 const MODEL_CACHE_FILE = process.env.ZCODE_MAGPIE_MODEL_CACHE || '{{T3_DIR}}/home/caches/zcode-magpie-models.json';
 const ZCODE_DEFAULT_MODEL = { modelId: 'zcode-default', name: 'ZCode 默认模型 (magpie 默认)', description: 'Use the model configured in ZCode desktop / magpie default' };
 let ZCODE_MODEL_LIST = STATIC_MODEL_LIST;
+const PREFERRED_VENDORS = ['autoclaw-cn', 'autoclaw', 'officeace', 'doubao', 'group', 'intern-inkstone', 'astudio', 'loomy', 'dumate', 'opencode-zen-free', 'our-free-model', 'minimax-code', 'baizhi', 'kiro', 'sensenova-token-plan'];
+const KNOWN_BAD_VENDORS = ['trae-cn', 'zcode', 'qoder', 'qoder-cn', 'cline', 'gemini-web', 'longcat', 'siliconflow', 'grok', 'qiniu'];
+function vendorRank(modelId) {
+  const v = String(modelId).split('/')[0];
+  if (KNOWN_BAD_VENDORS.includes(v)) return 2;
+  if (PREFERRED_VENDORS.includes(v)) return 0;
+  return 1;
+}
+function sortByVendor(list) {
+  return [...list].sort((a, b) => vendorRank(a.modelId) - vendorRank(b.modelId) || a.modelId.toLowerCase().localeCompare(b.modelId.toLowerCase()));
+}
+// zcode-default 的实际模型：优先跟随 ZCode 桌面个人配置的 defaultModelSelection（且不能是已知坏 vendor），
+// 否则回退到已验证可用的 autoclaw-cn/zai_glm-5.4（ZCode 桌面端运行时会改写真实 provider_config.json，字段可能缺失）
+const T3_FALLBACK_MODEL = process.env.ZCODE_T3_DEFAULT_MODEL || 'autoclaw-cn/zai_glm-5.4';
+function resolveDefaultModel() {
+  try {
+    const real = JSON.parse(fs.readFileSync(path.join(REAL_ZCODE_DIR, 'v2', 'provider_config.json'), 'utf8'));
+    const sel = real?.config?.defaultModelSelection;
+    if (sel?.providerId === 'magpie' && typeof sel.modelId === 'string' && sel.modelId.includes('/') && !KNOWN_BAD_VENDORS.includes(sel.modelId.split('/')[0])) {
+      return sel.modelId;
+    }
+  } catch {}
+  return T3_FALLBACK_MODEL;
+}
 function normalizeMagpieModels(list) {
-  return (Array.isArray(list) ? list : [])
+  return sortByVendor((Array.isArray(list) ? list : [])
     .map((m) => ({ modelId: String(m.id), name: m.display_name ? `magpie · ${m.display_name} (${m.owned_by || ''})` : String(m.id), description: `magpie · owned_by=${m.owned_by || ''}` }))
-    .filter((m) => m.modelId);
+    .filter((m) => m.modelId));
 }
 try {
   const cached = JSON.parse(fs.readFileSync(MODEL_CACHE_FILE, 'utf8'));
   if (Array.isArray(cached) && cached.length > 0) {
-    ZCODE_MODEL_LIST = [ZCODE_DEFAULT_MODEL, ...cached];
+    ZCODE_MODEL_LIST = [ZCODE_DEFAULT_MODEL, ...sortByVendor(cached)];
     process.stderr.write(`[zcode-bridge] 使用缓存 magpie 模型 ${cached.length} 个，后台刷新中\n`);
   }
 } catch {}
@@ -66,7 +132,7 @@ const KNOWN_MODELS = new Set(STATIC_MODEL_LIST.map((m) => m.modelId));
 // 串行化「临时切模型 → 跑 CLI → 恢复」过程，避免同一桥进程内并发会话互相覆盖 defaultModelSelection
 let modelSwitchQueue = Promise.resolve();
 function withModelSelection(modelId, fn) {
-  const target = modelId && modelId !== 'zcode-default' ? modelId : null;
+  const target = modelId && modelId !== 'zcode-default' ? modelId : resolveDefaultModel();
   if (!target) return fn();
   const run = async () => {
     let parsed = null;
@@ -170,6 +236,8 @@ function runTurn(session, promptText) {
       windowsHide: true,
       env: {
         ...process.env,
+        USERPROFILE: ZCODE_T3_HOME,
+        HOME: ZCODE_T3_HOME,
         ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: BUILTIN_CONFIG,
         ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: PERSONAL_CONFIG,
       },
