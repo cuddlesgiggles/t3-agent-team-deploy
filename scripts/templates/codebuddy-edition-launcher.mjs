@@ -41,6 +41,22 @@ env.PATH = [
 
 fs.mkdirSync(env.CODEBUDDY_CONFIG_DIR, { recursive: true });
 
+// Workaround: codebuddy's startup OAuth refresh (AuthRefresh trigger=immediate)
+// leaves the following /v2/chat/completions requests hanging with no SSE bytes
+// (verified 2026-12-30 on workbuddy.ai). Bumping lastRefreshTime keeps the
+// startup refresh in its success-cooldown and reuses the still-valid token.
+try {
+  const authFile = `${fakeHome}/AppData/Local/CodeBuddyExtension/Data/Public/auth/${variant === 'ai' ? 'workbuddy-desktop-ai.info' : 'workbuddy-desktop.info'}`;
+  if (fs.existsSync(authFile)) {
+    const info = JSON.parse(fs.readFileSync(authFile, 'utf8'));
+    const a = info && info.auth;
+    if (a && a.accessToken && a.expiresAt && a.expiresAt - Date.now() > 24 * 3600 * 1000) {
+      a.lastRefreshTime = Date.now();
+      fs.writeFileSync(authFile, JSON.stringify(info));
+    }
+  }
+} catch {}
+
 const args = ['--acp', ...process.argv.slice(3)];
 const child = spawn(CODEBUDDY_EXE, args, {
   cwd: process.cwd(),
