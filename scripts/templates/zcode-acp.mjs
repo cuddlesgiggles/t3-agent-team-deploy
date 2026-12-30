@@ -215,14 +215,47 @@ function extractPromptText(prompt) {
   return parts.join('\n\n').trim();
 }
 
+// Windows CreateProcess 命令行上限 32767 字符：T3 的 fork/交接/长消息 prompt 很容易超过，
+// 直接把整段 prompt 传给 --prompt 会 spawn ENAMETOOLONG（瞬间失败）。超长时改写成隔离目录里的
+// 文本文件并用官方 --attach 传入，命令行只留一句短指令。
+const PROMPT_INBOX_DIR = path.join(ZCODE_T3_HOME, 'prompt-inbox');
+const PROMPT_INLINE_MAX_CHARS = 6000;
+const LONG_PROMPT_INSTRUCTION = '用户本轮消息较长，已作为文本附件提供。请完整阅读附件内容，把它当作本轮用户消息原样执行（包括其中全部要求、路径与约束）。';
+
+function buildPromptArgs(promptText) {
+  if (promptText.length <= PROMPT_INLINE_MAX_CHARS) return { args: ['--prompt', promptText], cleanup: [] };
+  try {
+    fs.mkdirSync(PROMPT_INBOX_DIR, { recursive: true });
+    const file = path.join(PROMPT_INBOX_DIR, `prompt-${randomUUID()}.txt`);
+    fs.writeFileSync(file, promptText, 'utf8');
+    return {
+      args: ['--prompt', LONG_PROMPT_INSTRUCTION, '--attach', file],
+      cleanup: [() => { try { fs.unlinkSync(file); } catch {} }],
+    };
+  } catch (e) {
+    process.stderr.write(`[zcode-bridge] 长提示词附件写入失败，回退命令行直传: ${e?.message || e}\n`);
+    return { args: ['--prompt', promptText], cleanup: [] };
+  }
+}
+
+function summarizeToolCall(payload) {
+  try {
+    const input = payload?.input || {};
+    const raw = input.description || input.command || input.file_path || input.path || input.pattern || input.query || '';
+    const s = String(raw).replace(/\s+/g, ' ').trim();
+    return s.length > 120 ? s.slice(0, 120) + '…' : s;
+  } catch { return ''; }
+}
+
 function runTurn(session, promptText) {
   return withModelSelection(session.modelId, () => new Promise((resolve) => {
+    const { args: promptArgs, cleanup } = buildPromptArgs(promptText);
     const args = [
       ZCODE_CJS,
-      '--prompt', promptText,
+      ...promptArgs,
       '--cwd', session.cwd,
       '--mode', session.modeId,
-      '--output-format', 'json',
+      '--output-format', 'stream-json',
       '--locale', 'zh-CN',
       '--no-color',
     ];
@@ -230,6 +263,15 @@ function runTurn(session, promptText) {
       args.push('--resume', session.zcodeSessionId);
     }
 
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      for (const fn of cleanup) { try { fn(); } catch {} }
+      resolve(result);
+    };
+
+    session.cancelRequested = false;
     const child = spawn(NODE_EXE, args, {
       cwd: session.cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -244,46 +286,85 @@ function runTurn(session, promptText) {
     });
     session.child = child;
 
-    let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    let lineBuf = '';
+    let stdoutRaw = '';
+    let sawJson = false;
+    let streamedText = '';
+    let streamedAnyText = false;
+    let finalResponse = null;
+
+    // 逐行解析 stream-json：文本增量实时回传（避免长任务"一直思考中不输出"），
+    // 推理增量/工具调用作为 thought 进度回传。
+    const handleLine = (line) => {
+      const t = line.trim();
+      if (!t) return;
+      let evt;
+      try { evt = JSON.parse(t); } catch { stdoutRaw += t + '\n'; return; }
+      sawJson = true;
+      if (typeof evt.sessionId === 'string' && evt.sessionId) session.zcodeSessionId = evt.sessionId;
+      if (evt.type === 'model.streaming' && evt.payload) {
+        const { kind, delta } = evt.payload;
+        if (kind === 'text_delta' && delta) {
+          streamedText += delta;
+          streamedAnyText = true;
+          sendTextChunk(session.id, delta);
+        } else if (kind === 'reasoning_delta' && delta) {
+          notifySessionUpdate(session.id, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: delta } });
+        } else if (kind === 'tool_call' && evt.payload.toolName) {
+          const summary = summarizeToolCall(evt.payload);
+          notifySessionUpdate(session.id, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: `\n[工具] ${evt.payload.toolName}${summary ? ' · ' + summary : ''}\n` } });
+        }
+      } else if (evt.type === 'turn.completed' && evt.payload && typeof evt.payload.response === 'string') {
+        finalResponse = evt.payload.response;
+      } else if (evt.type === 'result' && typeof evt.response === 'string') {
+        finalResponse = evt.response;
+      }
+    };
+
+    child.stdout.on('data', (d) => {
+      lineBuf += d.toString('utf8');
+      let idx;
+      while ((idx = lineBuf.indexOf('\n')) !== -1) {
+        const line = lineBuf.slice(0, idx);
+        lineBuf = lineBuf.slice(idx + 1);
+        handleLine(line);
+      }
+    });
     child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
 
     child.on('error', (err) => {
       session.child = null;
-      resolve({ ok: false, error: err.message });
+      finish({ ok: false, error: err.message });
     });
 
     child.on('exit', (code, signal) => {
       session.child = null;
-      // Parse the last JSON object on stdout (stderr carries diagnostics such as stale CDN notes).
-      let parsed = null;
-      const trimmed = stdout.trim();
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        const firstBrace = trimmed.indexOf('{');
-        const lastBrace = trimmed.lastIndexOf('}');
-        if (firstBrace !== -1 && lastBrace > firstBrace) {
-          try { parsed = JSON.parse(trimmed.slice(firstBrace, lastBrace + 1)); } catch {}
-        }
-      }
+      const cancelRequested = session.cancelRequested === true;
+      session.cancelRequested = false;
+      if (lineBuf.trim()) handleLine(lineBuf);
+      lineBuf = '';
 
-      if (parsed && typeof parsed.sessionId === 'string') {
-        session.zcodeSessionId = parsed.sessionId;
-      }
-
-      if (code !== 0 && !parsed) {
-        resolve({
-          ok: false,
-          cancelled: signal === 'SIGKILL' || signal === 'SIGTERM',
-          error: stderr.trim() || stdout.trim() || `ZCode exited with code ${code}`,
-        });
+      if (cancelRequested || signal === 'SIGKILL' || signal === 'SIGTERM') {
+        finish({ ok: false, cancelled: true, text: finalResponse !== null ? finalResponse : streamedText });
         return;
       }
 
-      const text = parsed?.response !== undefined ? String(parsed.response) : trimmed;
-      resolve({ ok: true, text, raw: parsed });
+      const text = finalResponse !== null ? finalResponse : streamedText;
+      if (code !== 0 && !sawJson && !streamedAnyText && finalResponse === null) {
+        finish({
+          ok: false,
+          cancelled: false,
+          error: stderr.trim() || stdoutRaw.trim() || `ZCode exited with code ${code}`,
+        });
+        return;
+      }
+      if (!streamedAnyText && text) {
+        sendTextChunk(session.id, text);
+      } else if (streamedAnyText && finalResponse && finalResponse.length > streamedText.length && finalResponse.startsWith(streamedText)) {
+        sendTextChunk(session.id, finalResponse.slice(streamedText.length));
+      }
+      finish({ ok: true, text, streamed: streamedAnyText, raw: { code, signal } });
     });
   }));
 }
@@ -364,7 +445,8 @@ async function handleRequest(msg) {
           sendTextChunk(s.id, `\n[ZCode 执行失败] ${result.error}\n`);
           reply(id, { stopReason: 'end_turn' });
         } else {
-          sendTextChunk(s.id, result.text || '(ZCode 已完成任务，未返回文本说明)');
+          // 文本增量已在 runTurn 中实时回传；仅在完全没有输出时给占位说明
+          if (!result.streamed && !result.text) sendTextChunk(s.id, '(ZCode 已完成任务，未返回文本说明)');
           reply(id, { stopReason: 'end_turn' });
         }
         break;
@@ -392,7 +474,7 @@ process.stdin.on('data', (chunk) => {
     if (msg.method === 'session/cancel' || msg.method === '$/cancel_request') {
       const sid = msg.params?.sessionId;
       const s = sid && sessions.get(sid);
-      if (s?.child) { try { s.child.kill('SIGKILL'); } catch {} }
+      if (s?.child) { s.cancelRequested = true; try { s.child.kill('SIGKILL'); } catch {} }
       continue;
     }
     if (msg.id !== undefined && msg.method) {
