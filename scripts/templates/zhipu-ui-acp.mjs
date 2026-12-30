@@ -30,13 +30,55 @@ const LOCK_PATH = path.join(ZHIPU_USER_DATA || process.cwd(), '.t3-zhipu-bridge.
 const LOCK_STALE_MS = 10 * 60 * 1000;
 const LOCK_WAIT_MS = Number(process.env.ZHIPU_LOCK_WAIT_MS || 15 * 60 * 1000);
 
-const MODELS = [
+// 原生 UI 模型（经智谱清言桌面端界面派发）
+const NATIVE_MODELS = [
   { modelId: 'GLM-5.3-Flash', name: 'GLM-5.3-Flash (快速/低耗)', description: '智谱清言默认模型，速度快、额度省（L 档推荐）' },
   { modelId: 'GLM-5.3', name: 'GLM-5.3 (标准)', description: '智谱清言 GLM-5.3' },
   { modelId: 'GLM-5.4', name: 'GLM-5.4 (最强)', description: '智谱清言 GLM-5.4（NEW）' },
 ];
-const MODEL_IDS = new Set(MODELS.map((m) => m.modelId));
+const NATIVE_MODEL_IDS = new Set(NATIVE_MODELS.map((m) => m.modelId));
 const DEFAULT_MODEL = 'GLM-5.3-Flash';
+
+// magpie 网关（本机 127.0.0.1:3425）：用户要求智谱下拉也包含 magpie 全部模型。
+// 缓存 + 重试加固：先用上次成功的本地缓存，避免 magpie 瞬时超时/限流时回退到 3 个原生模型。
+const MAGPIE_BASE = process.env.ZHIPU_MAGPIE_BASE || 'http://127.0.0.1:3425';
+const MAGPIE_API_KEY = process.env.ZHIPU_MAGPIE_KEY || 'magpie';
+const MAGPIE_CACHE_FILE = process.env.ZHIPU_MAGPIE_MODEL_CACHE || '{{T3_DIR}}/home/caches/zhipu-magpie-models.json';
+function normalizeMagpieModels(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((m) => ({ modelId: String(m.id), name: m.display_name ? `magpie · ${m.display_name} (${m.owned_by || ''})` : `magpie · ${m.id}`, description: `magpie · owned_by=${m.owned_by || ''}` }))
+    .filter((m) => m.modelId && m.modelId.includes('/'));
+}
+let MAGPIE_MODELS = [];
+try {
+  const cached = JSON.parse(fs.readFileSync(MAGPIE_CACHE_FILE, 'utf8'));
+  const arr = normalizeMagpieModels(cached);
+  if (arr.length) {
+    MAGPIE_MODELS = arr;
+    logErr(`使用缓存 magpie 模型 ${arr.length} 个，后台刷新中`);
+  }
+} catch {}
+const magpieModelsReady = (async () => {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(`${MAGPIE_BASE}/v1/models`, { headers: { 'x-api-key': MAGPIE_API_KEY, authorization: `Bearer ${MAGPIE_API_KEY}` }, signal: AbortSignal.timeout(4000) });
+      const j = await res.json();
+      const arr = normalizeMagpieModels(j.data || []);
+      if (arr.length) {
+        MAGPIE_MODELS = arr;
+        try { fs.mkdirSync(path.dirname(MAGPIE_CACHE_FILE), { recursive: true }); fs.writeFileSync(MAGPIE_CACHE_FILE, JSON.stringify(arr, null, 1), 'utf8'); } catch {}
+        logErr(`已加载 magpie 全部模型 ${arr.length} 个`);
+        return;
+      }
+    } catch (e) {
+      logErr(`拉取 magpie 模型列表失败(第 ${attempt} 次): ${e?.message || e}`);
+    }
+    await new Promise((r) => setTimeout(r, 800));
+  }
+  logErr('拉取 magpie 模型列表失败，使用缓存/原生模型');
+})();
+const currentModels = () => [...NATIVE_MODELS, ...MAGPIE_MODELS];
+const isMagpieModel = (modelId) => typeof modelId === 'string' && modelId.includes('/') && !NATIVE_MODEL_IDS.has(modelId);
 
 function logErr(...args) {
   try { process.stderr.write('[zhipu-ui-acp] ' + args.map(String).join(' ') + '\n'); } catch {}
@@ -385,7 +427,7 @@ async function openConversation(convId) {
 }
 
 async function ensureModel(want) {
-  if (!want || !MODEL_IDS.has(want)) return false;
+  if (!want || !NATIVE_MODEL_IDS.has(want)) return false;
   try {
     const r = await ev(JS.modelOpen(want));
     if (!r || !r.ok) { logErr('model switch: no model button'); return false; }
@@ -448,8 +490,85 @@ function withUiQueue(fn) {
   return run;
 }
 
+// ---------------- magpie HTTP 通道（智谱 provider 内的 magpie 模型走这里，不占用桌面端 UI 锁） ----------------
+async function runMagpiePrompt(session, text) {
+  const modelId = session.modelId;
+  if (!Array.isArray(session.magpieHistory)) session.magpieHistory = [];
+  session.magpieHistory.push({ role: 'user', content: text });
+  const ac = new AbortController();
+  session.magpieAbort = ac;
+  let full = '';
+  try {
+    const res = await fetch(`${MAGPIE_BASE}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': MAGPIE_API_KEY,
+        authorization: `Bearer ${MAGPIE_API_KEY}`,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({ model: modelId, max_tokens: 16384, stream: true, messages: session.magpieHistory }),
+      signal: ac.signal,
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      let msg = body;
+      try { const j = JSON.parse(body); msg = j?.error?.message || body; } catch {}
+      throw new Error(`magpie ${res.status}: ${String(msg).slice(0, 500)}`);
+    }
+    const ct = String(res.headers.get('content-type') || '');
+    if (ct.includes('text/event-stream')) {
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, idx).replace(/\r$/, '');
+          buf = buf.slice(idx + 1);
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          let evt;
+          try { evt = JSON.parse(data); } catch { continue; }
+          if (evt.type === 'content_block_delta') {
+            const d = evt.delta || {};
+            if (d.type === 'text_delta' && d.text) { full += d.text; sendTextChunk(session.id, d.text); }
+          } else if (evt.type === 'content_block_start') {
+            const cb = evt.content_block || {};
+            if (cb.type === 'text' && cb.text) { full += cb.text; sendTextChunk(session.id, cb.text); }
+          } else if (evt.type === 'error') {
+            throw new Error(`magpie stream error: ${evt.error?.message || JSON.stringify(evt.error || evt).slice(0, 300)}`);
+          }
+        }
+      }
+    } else {
+      const j = await res.json();
+      const parts = Array.isArray(j.content) ? j.content : [];
+      const t = parts.filter((b) => b.type === 'text' && b.text).map((b) => b.text).join('');
+      if (t) { full += t; sendTextChunk(session.id, t); }
+      else if (j.error) throw new Error(`magpie error: ${j.error.message || JSON.stringify(j.error)}`);
+    }
+    if (full) session.magpieHistory.push({ role: 'assistant', content: full });
+    return { text: full };
+  } catch (e) {
+    if (session.aborted || ac.signal.aborted) {
+      session.magpieHistory.pop();
+      return { cancelled: true };
+    }
+    session.magpieHistory.pop();
+    throw e;
+  } finally {
+    session.magpieAbort = null;
+  }
+}
+
 async function runPrompt(session, text) {
   session.aborted = false;
+  if (isMagpieModel(session.modelId)) return runMagpiePrompt(session, text);
   await ev(JS.closePopups).catch(() => {});
   try { await ev(JS.ensureChatMode); } catch {}
 
@@ -552,6 +671,7 @@ async function handleRequest(msg) {
         break;
 
       case 'session/new': {
+        if (MAGPIE_MODELS.length === 0) await Promise.race([magpieModelsReady, sleep(4000)]);
         const sessionId = 'zhipu-' + randomUUID();
         sessions.set(sessionId, {
           id: sessionId,
@@ -560,10 +680,12 @@ async function handleRequest(msg) {
           convId: null,
           aborted: false,
           busy: false,
+          magpieHistory: [],
+          magpieAbort: null,
         });
         reply(id, {
           sessionId,
-          models: { currentModelId: DEFAULT_MODEL, availableModels: MODELS },
+          models: { currentModelId: DEFAULT_MODEL, availableModels: currentModels() },
           modes: { currentModeId: 'ui', availableModes: [{ id: 'ui', name: '智谱清言桌面 UI 桥 (R 类)' }] },
         });
         break;
@@ -573,11 +695,15 @@ async function handleRequest(msg) {
       case 'session/setModel': {
         const s = sessions.get(params?.sessionId);
         if (!s) { replyError(id, -32602, 'Unknown sessionId'); break; }
-        const raw = String(params?.modelId || params?.model || DEFAULT_MODEL);
-        const norm = raw.includes('/') ? raw.split('/').pop() : raw;
-        const lower = norm.toLowerCase();
-        const hit = MODELS.find((m) => m.modelId.toLowerCase() === lower);
-        s.modelId = hit ? hit.modelId : DEFAULT_MODEL;
+        let raw = String(params?.modelId || params?.model || DEFAULT_MODEL);
+        if (raw.startsWith('zhipu/') && raw.length > 'zhipu/'.length) raw = raw.slice('zhipu/'.length);
+        const lower = raw.toLowerCase();
+        const nativeHit = raw.includes('/') ? null : NATIVE_MODELS.find((m) => m.modelId.toLowerCase() === lower);
+        const magpieHit = MAGPIE_MODELS.find((m) => m.modelId === raw);
+        if (magpieHit) s.modelId = magpieHit.modelId;
+        else if (isMagpieModel(raw)) s.modelId = raw; // 允许透传任意 magpie provider/model
+        else if (nativeHit) s.modelId = nativeHit.modelId;
+        else s.modelId = DEFAULT_MODEL;
         reply(id, {});
         break;
       }
@@ -595,6 +721,24 @@ async function handleRequest(msg) {
         if (!text) { replyError(id, -32602, 'Empty prompt'); break; }
         if (s.busy) { replyError(id, -32600, 'Session is busy'); break; }
         s.busy = true;
+        if (isMagpieModel(s.modelId)) {
+          const stopReason = await (async () => {
+            try {
+              const r = await runMagpiePrompt(s, text);
+              if (r.cancelled) return 'cancelled';
+              if (!r.text) sendTextChunk(s.id, '\n[magpie 未返回文本内容]\n');
+              return 'end_turn';
+            } catch (e) {
+              logErr('magpie prompt error:', e?.stack || e?.message || String(e));
+              sendTextChunk(s.id, `\n[magpie 调用失败] ${e?.message || String(e)}\n`);
+              return 'end_turn';
+            } finally {
+              s.busy = false;
+            }
+          })();
+          reply(id, { stopReason });
+          break;
+        }
         const stopReason = await withUiQueue(async () => {
           if (!(await acquireFileLock())) {
             sendTextChunk(s.id, '\n[智谱清言 UI 忙：等待其他线程释放桌面端超时，请稍后重试]\n');
@@ -658,7 +802,8 @@ process.stdin.on('data', (chunk) => {
       const s = sid && sessions.get(sid);
       if (s) {
         s.aborted = true;
-        ev(JS.clickStop).catch(() => {});
+        try { if (s.magpieAbort) s.magpieAbort.abort(); } catch {}
+        if (!isMagpieModel(s.modelId)) ev(JS.clickStop).catch(() => {});
       }
       continue;
     }
