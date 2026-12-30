@@ -7,6 +7,7 @@
 //   node deploy.mjs [--t3-dir E:\T3Code] [--only zcode,doubao,workbuddy,workbuddyai,teleagent,dsh,raccoon,deveco,antigravity,phanthy,scnet,grok,zhipu]
 //                   [--skip id,id] [--home C:\Users\you] [--dry-run] [--no-download-t3] [--no-download-agy]
 //                   [--install-missing] [--no-set-env] [--launch] [--no-verify] [--smoke-test] [--json]
+//                   [--enable-traecn]
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -135,6 +136,7 @@ function parseArgs(argv) {
     launch: false,
     verify: true,
     smokeTest: false,
+    enableTraecn: false,
     json: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -152,6 +154,7 @@ function parseArgs(argv) {
     else if (arg === '--launch') a.launch = true;
     else if (arg === '--no-verify') a.verify = false;
     else if (arg === '--smoke-test') a.smokeTest = true;
+    else if (arg === '--enable-traecn') a.enableTraecn = true;
     else if (arg === '--json') a.json = true;
     else if (arg === '--help' || arg === '-h') {
       console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 11).join('\n'));
@@ -1294,7 +1297,10 @@ async function main() {
   if (detected.scnet) entries.scnet = mkEntry('scnet', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'scnet-acp.mjs')]));
   if (detected.grok) entries.grok = mkEntry('grok', mkConfig(nodeExe, [path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs')]));
   if (detected.zhipu) entries.zhipu = mkEntry('zhipu', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'zhipu-ui-acp.mjs')]));
-  if (detected.traecn) entries.traecn = mkEntry('traecn', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'trae-cn-acp.mjs')]));
+  // traecn 默认停用（上游 magpie trae-cn/* 自 2026-12-26 起全量 429 U002，必失败；且 Trae CN 无 ACP 不能当 agent 用）
+  // 仅在显式 --enable-traecn 时启用；上游恢复后加该参数重新部署或手动改 enabled=true
+  if (detected.traecn) entries.traecn = mkEntry('traecn', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'trae-cn-acp.mjs')]), args.enableTraecn);
+  if (detected.traecn && !args.enableTraecn) log('[traecn] 检测到 magpie trae-cn/* 模型，但该 provider 默认停用（enabled:false，上游 U002 不可用）；需要时加 --enable-traecn');
   // Agent Team 路由 Provider（不依赖检测，始终接入；运行时按降级链解析可用 Provider）
   entries.team = mkEntry('team', mkConfig(nodeExe, [path.join(T3_DIR, 'bridges', 'team-router-acp.mjs')]));
 
@@ -1364,7 +1370,11 @@ async function main() {
     let idx = 1;
     for (const id of ALL_PROVIDERS) {
       if (!entries[id]) continue;
-      const note = id === 'deveco' ? (entries.deveco && entries.deveco.enabled === false ? '【已接入但停用（enabled:false），需要时改 enabled=true】' : '【已启用】') : '【已启用】';
+      const note = entries[id].enabled === false
+        ? (id === 'traecn'
+          ? '【已接入但停用（enabled:false；上游 trae-cn/* 429 U002 不可用，恢复后加 --enable-traecn 重新部署或手动改 enabled=true）】'
+          : '【已接入但停用（enabled:false），需要时改 enabled=true】')
+        : '【已启用】';
       lines.push(`${idx++}. ${DISPLAY_NAMES[id]}  —— Provider ID: ${id}  ${note}`);
     }
     if (entries.team) {
@@ -1407,6 +1417,7 @@ async function main() {
     }
     if (detected.scnet) lines.push('- SCnet (超算互联网)：通过本地命名管道桥接「计算服务」客户端（客户端未运行时会自动拉起），下拉 31 个模型（SCNet-Max / GLM-5.4 / Kimi-K3.1-Pro 等）。推理需 SCnet 账户余额充足；0 余额会返回 402 Insufficient Balance，请在 SCnet 客户端充值或领额度。桥接会自动清理对应会话，不堆积测试记录。');
     if (detected.grok) lines.push('- Grok (xAI Build)：走官方 `grok agent stdio`，默认 grok-4.6（可选 grok-4.5），T3 显示为 ready。注意：推理需能访问 auth.x.ai（外网代理有效）且 OAuth 未过期；若长时间无响应或鉴权失败，先保证代理可用再运行 Login-Grok.cmd 登录，或在包装器中设置 GROK_PROXY_URL 环境变量。');
+    if (detected.traecn) lines.push('- Trae CN (magpie)：只是 Trae CN 的模型通道（bridges/trae-cn-acp.mjs 直连 magpie trae-cn/*），不是 Trae CN agent（Trae CN 为 VSCode 系 IDE，无 ACP/headless CLI）；上游自 2026-12-26 起全量 429 U002 不可用，故默认停用（enabled:false）；上游恢复后加 --enable-traecn 重新部署或手动把 settings.json 中 traecn.enabled 改 true。');
     if (detected.zhipu) lines.push('- 智谱清言 (Zhipu)：走桌面 UI 桥 bridges/zhipu-ui-acp.mjs（CDP 驱动官方桌面端 agentmore.chatglm.cn，复用本机 C 端登录态；原生 UI 模型 GLM-5.3-Flash / GLM-5.3 / GLM-5.4，另自动加载 magpie 网关全部模型走 HTTP 直调）。桥接器会自动以 --remote-debugging-port=9333 启动桌面端；若你已手动打开智谱清言（无调试端口），请先从托盘完全退出再使用。未登录时双击 Login-Zhipu.cmd 打开桌面端登录后重试。属于 R 类受限客户端：只做纯前端任务委派，单账号、不并发、人工在场。');
     lines.push('');
     lines.push('三、命令行并行 / 冒烟测试（需要 T3 桌面端已运行）');

@@ -64,6 +64,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | `--launch` | 部署后以干净环境启动 T3 桌面端 |
 | `--no-verify` / `--smoke-test` | 跳过状态校验 / 追加真实 T3 线程冒烟测试（自动清理测试项目） |
 | `--no-set-env` | 不设置用户环境变量 `T3CODE_HOME` |
+| `--enable-traecn` | 启用默认停用的 `traecn` provider（仅当 magpie `trae-cn/*` 上游恢复可用时；默认写 `enabled:false`，上游当前全量 429 U002） |
 | `--json` | 输出机器可读摘要 |
 
 部署脚本执行流程：检测/安装 T3 Code → 准备 `runtime/node.exe` → 检测各 Agent 安装路径（**全固定盘扫描，不限定 C/D/E 盘**，含 Python / uiautomation）→ 解包 TeleAgent 内核并提取 OSCrypt 密钥 → **登录态复用检查**（T3 缓存 `ready` 或本机已有凭据即复用；WorkBuddy 隔离 profile 自动复制本机 auth `.info`；复用不到才标「需用户登录」）→ 渲染桥接器/启动器/登录脚本/产品快照/工作流/模型分级助手 → 合并写入 `home/userdata/settings.json` 的 `providerInstances`（补 `workflowsEnabled: true`，并按「缺省层级链」用本机可用 Provider 填/修 `defaultModelSelection`、`fallbackModelSelection`、`textGenerationModelSelection`）→ 生成 `多Agent使用说明.txt`（含第二节登录态复用结果与第八节缺省层级）→ 设置 `T3CODE_HOME` → 启动并校验各 Provider 状态缓存（summary 输出 `login reused:` / `need login:` 两行）。
@@ -86,7 +87,7 @@ node "<skill-dir>/scripts/deploy.mjs" --t3-dir "E:\T3Code" --install-missing --l
 | `phanthy` | PhanthyWork (Phanthy) | **默认** `bridges/phanthy-ui-acp.py` 桌面 UI 桥（Python + uiautomation：选工作区 → 新建/续开任务 → 输入框填提示词 → 点运行 → 读回复）；无 Python/uiautomation 时回退 `phanthy-codeo.exe acp` 旧方案 | 复用桌面版已登录账号；桌面端需保持运行 | **纯前端（严格受限）** | 官方云拒绝非桌面推理（403），故走界面层；免费号 CLI 会 402；只给任务、读回复，不改配置不并发 |
 | `scnet` | SCnet (超算互联网) | 自写 `bridges/scnet-acp.mjs` 直连客户端本地命名管道 RPC | 复用「计算服务」客户端登录态（未运行自动拉起） | 常规 | 31 个模型下拉（`SCNet-Max` 默认）、自动批准操作、退出清理 SCnet 会话；**推理需账户余额**（0 余额返回 402 `model.quota_exceeded`，桥接器自动输出中文充值提示） |
 | `grok` | Grok (xAI Build) | `grok agent stdio`（包装器设 `GROK_HOME` 与干净环境） | `Login-Grok.cmd` 登录 xAI 账号 | 纯前端（C 端账号） | 不要用 T3 内置 legacy `grok` 驱动（二进制硬编码禁用）；`grok-4.6`/`grok-4.5` + effort 下拉；**推理需代理能通 `auth.x.ai` 且 OAuth 未过期** |
-| `traecn` | Trae CN (magpie) | `bridges/trae-cn-acp.mjs`（动态拉 magpie `trae-cn/*` 全部模型并缓存，直调 `http://127.0.0.1:3425/v1/messages` SSE 流式，不经 zcode CLI；仅在 magpie 暴露 `trae-cn/*` 时接入） | 复用本机 magpie 网关鉴权 | 常规 | 当前 magpie 的 trae-cn 上游常见 `U002 access_rejected`（见排障） |
+| `traecn` | Trae CN (magpie) | `bridges/trae-cn-acp.mjs`（动态拉 magpie `trae-cn/*` 全部模型并缓存，直调 `http://127.0.0.1:3425/v1/messages` SSE 流式，不经 zcode CLI；仅在 magpie 暴露 `trae-cn/*` 时接入） | 复用本机 magpie 网关鉴权 | 常规 | **默认停用（`enabled:false`）**：只是模型通道、不是 Trae CN agent（Trae CN 为 VSCode 系 IDE，无 ACP/headless CLI）；上游 `trae-cn/*` 自 2026-12-26 起全量 `429 U002 access_rejected` 必失败，恢复后加 `--enable-traecn` 重新部署或手动改 `enabled=true` |
 | `zhipu` | 智谱清言 (Zhipu) | `bridges/zhipu-ui-acp.mjs` 桌面 UI 桥（Node 22 + CDP：以 `--remote-debugging-port=9333` 启动官方桌面端 → 新建/打开对话 → 选模型 → 输入框填提示词点发送 → 读 markdown 回复流式回传；跨进程文件锁串行） | 复用本机 C 端登录态（`%APPDATA%\ChatGLM\Network\Cookies` + 日志 token）；未登录用 `Login-Zhipu.cmd` 打开桌面端登录 | **纯前端（严格受限）** | 原生 UI 模型 `GLM-5.3-Flash`（默认）/ `GLM-5.3` / `GLM-5.4`（走桌面端界面、R 类串行），另自动拉取 magpie 网关（`http://127.0.0.1:3425/v1/models`，缓存 `home/caches/zhipu-magpie-models.json` + 3 次重试）全部模型（`<provider>/<model>` 形式，如 `auto/glm-5.3-flash`、`autoclaw-cn/zai_glm-5.4`）走 magpie HTTP `/v1/messages` 流式直调，不占 UI 锁；若用户手动开着智谱清言（无调试端口）需先完全退出，桥接器会自己带端口启动；只给任务、读回复，不改配置不并发 |
 
 > 「委派边界」含义见下文「风控与纯前端任务委派边界」。官方直连（API Key/官方 CLI 单账号）可常规委派；标注「纯前端」的账号只允许界面级任务委派。
