@@ -1241,7 +1241,10 @@ async function main() {
   if (detected.scnet) writeRendered('scnet-acp.mjs', path.join(T3_DIR, 'bridges', 'scnet-acp.mjs'), vars);
   if (detected.grok) writeRendered('grok-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'grok-acp-launcher.mjs'), vars);
   if (detected.zhipu) writeRendered('zhipu-ui-acp.mjs', path.join(T3_DIR, 'bridges', 'zhipu-ui-acp.mjs'), vars);
-  if (detected.traecnui) writeRendered('traecn-ui-acp.mjs', path.join(T3_DIR, 'bridges', 'traecn-ui-acp.mjs'), vars);
+  if (detected.traecnui) {
+    writeRendered('traecn-md-reader.mjs', path.join(T3_DIR, 'bridges', 'plugins', 'traecn-md-reader.mjs'), vars);
+    writeRendered('traecn-ui-acp.mjs', path.join(T3_DIR, 'bridges', 'traecn-ui-acp.mjs'), vars);
+  }
   if (detected.traecn) writeRendered('trae-cn-acp.mjs', path.join(T3_DIR, 'bridges', 'trae-cn-acp.mjs'), vars);
   if (appExe || args.dryRun) writeRendered('launch-t3-clean.mjs', path.join(T3_DIR, 'tools', 'launch-t3-clean.mjs'), vars);
 

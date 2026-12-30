@@ -16,6 +16,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { PAGE_PLUGIN_SOURCE, formatSuggestionsMarkdown } from './plugins/traecn-md-reader.mjs';
 
 const TRAECN_APP_EXE = process.env.TRAECN_APP_EXE || '{{TRAECN_APP_EXE_FWD}}';
 const TRAECN_USER_DATA = process.env.TRAECN_USER_DATA || '{{TRAECN_USER_DATA_FWD}}';
@@ -23,6 +24,9 @@ const CDP_PORT = Number(process.env.TRAECN_CDP_PORT || 9334);
 const CDP_HOST = '127.0.0.1';
 const PROMPT_TIMEOUT_MS = Number(process.env.TRAECN_STAGE_TIMEOUT_MS || 30 * 60 * 1000);
 const APP_WAIT_MS = Number(process.env.TRAECN_APP_WAIT_MS || 40000);
+// 正文生成结束后，“下一步建议”（Smart Follow-ups）由 Trae 异步拉取（chatSuggest.query），
+// 往往比正文晚 0.5~2s 才渲染出来。收尾前最多再等这么久，避免建议在回执里缺失。
+const SUGGEST_WAIT_MS = Number(process.env.TRAECN_SUGGEST_WAIT_MS || 2500);
 const LOCK_PATH = path.join(TRAECN_USER_DATA || process.cwd(), '.t3-traecn-ui-bridge.lock');
 const LOCK_STALE_MS = 10 * 60 * 1000;
 const LOCK_WAIT_MS = Number(process.env.TRAECN_LOCK_WAIT_MS || 15 * 60 * 1000);
@@ -219,7 +223,7 @@ let cdpClient = null;
 async function pickWorkbenchClient() {
   const list = await httpGetJson(`http://${CDP_HOST}:${CDP_PORT}/json/list`, 3000);
   if (!Array.isArray(list)) return null;
-  const pages = list.filter((t) => t && t.type === 'page' && typeof t.url === 'string' && t.url.includes('workbench') && t.webSocketDebuggerUrl);
+  const pages = list.filter((t) => t && t.type === 'page' && typeof t.url === 'string' && /workbench|solo/i.test(t.url) && t.webSocketDebuggerUrl);
   if (!pages.length) return null;
   let fallback = null;
   for (const t of pages) {
@@ -252,7 +256,7 @@ async function ensureConnected() {
     if (c) break;
     await sleep(800);
   }
-  if (!c) throw new Error('Trae CN 页面未就绪（未找到工作台窗口），请确认桌面端已打开并完成登录。');
+  if (!c) throw new Error('Trae CN 页面未就绪（未找到 SOLO/工作台窗口），请确认桌面端已打开并完成登录。');
   cdpClient = c;
   const readyDeadline = Date.now() + 25000;
   let ready = false;
@@ -279,6 +283,12 @@ async function ensureConnected() {
   } catch (e) {
     if (/未登录/.test(String(e?.message || e))) throw e;
   }
+  // 安装 Markdown 回执插件（DOM → Markdown 序列化器；页面重载后会自动重装）
+  try {
+    await c.evalJs(PAGE_PLUGIN_SOURCE, 8000);
+  } catch (e) {
+    logErr('md reader plugin install failed:', e?.message || String(e));
+  }
   return c;
 }
 
@@ -304,6 +314,20 @@ async function keyPress(key, code, vk, modifiers = 0) {
   await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers });
   await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers });
 }
+async function clickAt(x, y) {
+  const c = await ensureConnected();
+  await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+  await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+}
+// 打开 SOLO 模型下拉：新旧界面统一用真实鼠标点击触发 Radix combobox
+async function openModelMenu() {
+  const rect = await ev(`(() => { const b = document.querySelector('button.icd-model-select-trigger, button.core-model-select-trigger'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  if (!rect) return 'no-model-button';
+  await clickAt(rect.x, rect.y);
+  await sleep(250);
+  return 'opened';
+}
 async function insertText(text) {
   const c = await ensureConnected();
   await c.send('Input.insertText', { text });
@@ -314,16 +338,41 @@ const JS = {
   state: `(() => {
     const ed = document.querySelector('.chat-input-v2-input-box-editable');
     const sendBtn = document.querySelector('button.chat-input-v2-send-button');
-    const modelBtn = document.querySelector('button.icd-model-select-trigger');
+    const modelBtn = document.querySelector('button.icd-model-select-trigger, button.core-model-select-trigger');
     const turns = [...document.querySelectorAll('.turn')];
     const lastTurn = turns[turns.length - 1] || null;
     const agentMsg = lastTurn ? lastTurn.querySelector('.turn__agent-message') : null;
+    const generating = !!(sendBtn && /Stop|stop-icon/i.test(String(sendBtn.innerHTML)));
     let answer = '';
+    let answerStable = '';
     if (agentMsg) {
-      const mds = [...agentMsg.querySelectorAll('.markdown-renderer')].filter((m) => !m.closest('.core-expandable-section'));
-      answer = mds.map((e) => e.innerText || '').join('\\n').trim();
+      const reader = window.__traecnMdReader;
+      if (reader && typeof reader.extractStableFromAgentMessage === 'function') {
+        // Markdown 回执插件：DOM → 规范 Markdown（标题/加粗/列表/代码块/表格/引用）
+        const r = reader.extractStableFromAgentMessage(agentMsg, generating);
+        answer = r.full || '';
+        answerStable = r.stable || '';
+      } else {
+        const mds = [...agentMsg.querySelectorAll('.markdown-renderer')].filter((m) => !m.closest('.core-expandable-section'));
+        answer = mds.map((e) => e.innerText || '').join('\\n').trim();
+        answerStable = generating ? '' : answer;
+      }
     }
     const profile = document.querySelector('icube-user-profile');
+    // 下一步建议（Smart Follow-ups / Chat Suggest）：位于消息尾部 core-agent-response-tail 的
+    // .container-rryINc > .item-SF8npo 中，不在 .markdown-renderer 内，需单独抓取。
+    let suggestions = [];
+    try {
+      const reader = window.__traecnMdReader;
+      if (reader && typeof reader.extractSuggestions === 'function') {
+        suggestions = reader.extractSuggestions(document) || [];
+      } else {
+        suggestions = [...document.querySelectorAll('.container-rryINc .item-SF8npo')].map((it) => {
+          const t = it.querySelector('.text-ehkE1o, [class*="text-"]');
+          return { text: String((t && t.textContent) || '').replace(/\\s+/g, ' ').trim(), refs: 0 };
+        }).filter((s) => s.text);
+      }
+    } catch {}
     return {
       url: location.href,
       ready: document.readyState,
@@ -331,7 +380,10 @@ const JS = {
       inputText: ed ? String(ed.innerText || '') : '',
       turns: turns.length,
       answer,
-      generating: !!(sendBtn && /Stop|stop-icon/i.test(String(sendBtn.innerHTML))),
+      answerStable,
+      suggestions,
+      mdPlugin: !!window.__traecnMdReader,
+      generating,
       sendExists: !!sendBtn,
       sendDisabled: !!(sendBtn && (sendBtn.disabled || String(sendBtn.className).includes('disabled'))),
       modelText: modelBtn ? String(modelBtn.innerText || '').replace(/\\n/g, ' ').trim() : '',
@@ -353,10 +405,11 @@ const JS = {
   })()`,
 
   newTask: `(() => {
-    const els = [...document.querySelectorAll('a.codicon-icube-NewChat, a[aria-label*="新建任务"]')].filter((e) => e.offsetWidth || e.offsetHeight);
+    const els = [...document.querySelectorAll('a.codicon-icube-NewChat, a[aria-label*="新建任务"], button[aria-label*="新建任务"], .task-list-new-task-item')]
+      .filter((e) => (e.offsetWidth || e.offsetHeight) && /新建任务/.test((e.getAttribute('aria-label') || '') + ' ' + (e.innerText || '')));
     if (!els.length) return 'not-found';
-    els[0].click();
-    return 'clicked';
+    const r = els[0].getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   })()`,
 
   focusInput: `(() => {
@@ -381,41 +434,49 @@ const JS = {
   })()`,
 
   openModelMenu: `(() => {
-    const b = document.querySelector('button.icd-model-select-trigger');
+    const b = document.querySelector('button.icd-model-select-trigger, button.core-model-select-trigger');
     if (!b) return 'no-model-button';
     b.focus();
     return document.activeElement === b ? 'focused' : 'not-focused';
   })()`,
 
   modelMenuState: `(() => {
-    const portal = document.querySelector('.icube-model-select-portal-content');
+    const portal = document.querySelector('.icube-model-select-portal-content, .core-model-select-portal-content');
     if (!portal) return { open: false };
     const sw = portal.querySelector('.core-auto-mode-switch input[role="switch"]');
-    const items = [...portal.querySelectorAll('.icube-model-select-portal-model-item')].map((e) => ({
+    const items = [...portal.querySelectorAll('.icube-model-select-portal-model-item, .core-model-select-model-item, [role="option"]')].map((e) => ({
       name: String(e.innerText || '').split('\\n')[0].trim(),
-      disabled: e.getAttribute('aria-disabled') === 'true' || String(e.className || '').includes('restricted'),
+      disabled: e.getAttribute('aria-disabled') === 'true'
+        || String(e.className || '').includes('restricted')
+        || String(e.className || '').includes('disabled')
+        || !!e.querySelector('.core-model-select-model-item-lock'),
     }));
     return { open: true, autoOn: !!(sw && sw.getAttribute('aria-checked') === 'true'), items };
   })()`,
 
   autoOff: `(() => {
-    const sw = document.querySelector('.icube-model-select-portal-content .core-auto-mode-switch input[role="switch"]');
+    const sw = document.querySelector('.icube-model-select-portal-content .core-auto-mode-switch input[role="switch"], .core-model-select-portal-content .core-auto-mode-switch input[role="switch"]');
     if (sw && sw.getAttribute('aria-checked') === 'true') { sw.click(); return 'clicked'; }
     return 'already-off';
   })()`,
 
   pickModel: (name) => `(() => {
-    const items = [...document.querySelectorAll('.icube-model-select-portal-model-item')];
+    const items = [...document.querySelectorAll('.icube-model-select-portal-model-item, .core-model-select-model-item, [role="option"]')];
     const hit = items.find((e) => String(e.innerText || '').split('\\n')[0].trim() === ${JSON.stringify(name)});
     if (!hit) return { ok: false, found: items.map((e) => String(e.innerText || '').split('\\n')[0].trim()) };
     try { hit.scrollIntoView({ block: 'nearest' }); } catch {}
-    hit.click();
-    return { ok: true };
+    const r = hit.getBoundingClientRect();
+    return { ok: true, x: r.x + r.width / 2, y: r.y + r.height / 2 };
   })()`,
 };
 
 async function getState() {
-  return ev(JS.state);
+  const st = await ev(JS.state);
+  if (st && st.mdPlugin !== true) {
+    // 页面刷新/重连后插件丢失时惰性重装，下一轮轮询生效
+    try { await ev(PAGE_PLUGIN_SOURCE, 8000); } catch {}
+  }
+  return st;
 }
 
 async function waitFor(predicate, timeoutMs, intervalMs = 500) {
@@ -434,7 +495,8 @@ async function ensureNewTask() {
   const st0 = await getState();
   if (st0.turns === 0 && st0.hasInput) return true;
   const r = await ev(JS.newTask);
-  if (r !== 'clicked') logErr('newTask:', r);
+  if (r && typeof r === 'object' && r.x) await clickAt(r.x, r.y);
+  else logErr('newTask:', r);
   let st = await waitFor((s) => s.hasInput && s.turns === 0, 12000);
   if (st) return true;
   // 兜底：键盘 Ctrl+Alt+N
@@ -447,10 +509,8 @@ async function refreshModelsFromUI() {
   try {
     const st = await getState();
     if (!st.hasInput) return;
-    const focusRes = await ev(JS.openModelMenu);
-    if (focusRes !== 'focused') return;
-    await sleep(150);
-    await keyPress('Enter', 'Enter', 13);
+    const focusRes = await openModelMenu();
+    if (focusRes !== 'opened') return;
     let menu = null;
     for (let i = 0; i < 8; i++) {
       await sleep(250);
@@ -478,10 +538,8 @@ async function ensureModel(want) {
   const cur = String(st0.modelText || '').trim();
   if (cur === target.modelId) return { ok: true, current: cur };
   try {
-    const focusRes = await ev(JS.openModelMenu);
-    if (focusRes !== 'focused') { logErr('model switch: focus failed', focusRes); return { ok: false, reason: 'focus' }; }
-    await sleep(150);
-    await keyPress('Enter', 'Enter', 13);
+    const focusRes = await openModelMenu();
+    if (focusRes !== 'opened') { logErr('model switch: focus failed', focusRes); return { ok: false, reason: 'focus' }; }
     let menu = null;
     for (let i = 0; i < 8; i++) {
       await sleep(250);
@@ -498,6 +556,7 @@ async function ensureModel(want) {
       logErr('model switch: option not found', JSON.stringify(pick && pick.found));
       return { ok: false, reason: 'not-found' };
     }
+    await clickAt(pick.x, pick.y);
     await sleep(700);
     const st = await getState();
     const now = String(st.modelText || '').trim();
@@ -636,6 +695,7 @@ async function runPrompt(session, text) {
   let lastText = '';
   let stable = 0;
   let gotReply = false;
+  let genEndAt = 0;
   const start = Date.now();
   while (true) {
     if (session.aborted) {
@@ -650,20 +710,50 @@ async function runPrompt(session, text) {
     try { st = await getState(); } catch (e) { logErr('state poll error:', e?.message || String(e)); continue; }
     if (st.turns > before.turns) {
       gotReply = true;
-      const t = st.answer || '';
-      if (t !== lastText) {
-        if (t.startsWith(lastText)) {
-          sendTextChunk(session.id, t.slice(lastText.length));
+      const full = st.answer || '';
+      // 流式阶段只发送已完成的 Markdown 顶层块（answerStable），保证追加到 T3 的文本
+      // 始终是最终结果的严格前缀；生成结束后再一次性补齐剩余部分。
+      const emit = st.generating ? (st.answerStable || '') : full;
+      if (emit) {
+        if (emit.startsWith(lastText)) {
+          if (emit.length > lastText.length) {
+            sendTextChunk(session.id, emit.slice(lastText.length));
+            lastText = emit;
+          }
+        } else if (!lastText) {
+          sendTextChunk(session.id, emit);
+          lastText = emit;
         } else {
-          sendTextChunk(session.id, (lastText ? '\n' : '') + t);
+          logErr('markdown stream changed non-prefix; waiting for final sync');
         }
-        lastText = t;
       }
-      if (!st.generating && t.trim()) {
+      if (!st.generating && full.trim()) {
+        if (!genEndAt) genEndAt = Date.now();
         stable++;
-        if (stable >= 2) break;
+        const sugg = Array.isArray(st.suggestions) ? st.suggestions : [];
+        // 生成结束后“下一步建议”是异步拉取的：已有建议就立即收尾；还没有则最多再等
+        // SUGGEST_WAIT_MS，等 Trae 把建议渲染出来再收尾，避免建议偶尔缺失。
+        const waited = Date.now() - genEndAt;
+        const suggReady = sugg.length > 0 || waited >= SUGGEST_WAIT_MS;
+        if (stable >= 2 && suggReady) {
+          const suggMd = formatSuggestionsMarkdown(sugg);
+          const finalText = suggMd ? (full + '\n\n' + suggMd) : full;
+          if (finalText.startsWith(lastText)) {
+            if (finalText.length > lastText.length) {
+              sendTextChunk(session.id, finalText.slice(lastText.length));
+              lastText = finalText;
+            }
+          } else if (!lastText) {
+            sendTextChunk(session.id, finalText);
+            lastText = finalText;
+          } else {
+            logErr('final markdown is not a prefix of streamed text; keeping streamed blocks');
+          }
+          break;
+        }
       } else {
         stable = 0;
+        genEndAt = 0;
       }
     } else if (Date.now() - start > 15000 && !st.generating && st.sendDisabled) {
       const hint = String(st.bodyTail || '');
