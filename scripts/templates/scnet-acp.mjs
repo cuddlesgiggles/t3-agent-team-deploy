@@ -165,7 +165,12 @@ async function ensureScnetRunning() {
     launchingScnet = true;
     try {
       logErr('SCnet 管道未响应，正在拉起客户端:', SCNET_EXE);
-      const child = spawn(SCNET_EXE, [], { detached: true, stdio: 'ignore', windowsHide: false });
+      // T3 server / bridge 继承的 ELECTRON_RUN_AS_NODE=1 会让 Electron 客户端以 Node 模式启动并立刻退出
+      // （bad option / exit code 9），拉起桌面客户端前必须剥掉。
+      const clientEnv = { ...process.env };
+      delete clientEnv.ELECTRON_RUN_AS_NODE;
+      delete clientEnv.NODE_OPTIONS;
+      const child = spawn(SCNET_EXE, [], { detached: true, stdio: 'ignore', windowsHide: false, env: clientEnv });
       child.unref();
     } catch (e) {
       logErr('拉起 SCnet 失败:', e.message);
