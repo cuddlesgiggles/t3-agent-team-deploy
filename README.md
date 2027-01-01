@@ -32,7 +32,7 @@
 | `doubao` | 豆包 Doubao | 经 `doubao-acp-proxy.mjs` 代理 `doubao.exe acp serve`（剥离 mcpServers） | `Login-Doubao.cmd` 用豆包/飞书 App 扫码 | B 纯前端 |
 | `workbuddy` | WorkBuddy (国内版) | `codebuddy.exe --acp` + 隔离启动器 | `Login-WorkBuddy.cmd`（workbuddy.cn） | B 纯前端 |
 | `workbuddyai` | WorkBuddy AI (国际版) | 同上（`ai` 参数） | `Login-WorkBuddyAI.cmd`（workbuddy.ai） | B 纯前端 |
-| `raccoon` | 商汤小浣熊 | 包装官方 `box-agent-acp.exe` | 复用 `.box-agent` 登录态 | B 纯前端 |
+| `raccoon` | 商汤小浣熊 | 包装官方 `box-agent-acp.exe` | 复用 `.box-agent` 登录态；自动向 `~/.box-agent/config/mcp.json` 注入 `t3-code` 代理入口，使小浣熊 agent 可直接调用 T3 委派工具（`orchestrator_capabilities` / `delegate_task` / `task_status`） | B 纯前端 |
 | `grok` | Grok (xAI Build) | 原生 `grok agent stdio` | `Login-Grok.cmd`；需代理通 `auth.x.ai` 且 OAuth 未过期 | B 纯前端 |
 | `phanthy` | PhanthyWork | **桌面 UI 桥** `phanthy-ui-acp.py`（Python + uiautomation：选工作区 → 输入框 → 运行 → 读回复）；无 Python 时回退 CLI | 复用桌面账号并保持桌面端运行；免费档 CLI 会 402 | R 纯前端（严格） |
 | `traecn` | Trae CN (magpie) | `bridges/trae-cn-acp.mjs`（动态加载 magpie `trae-cn/*` 模型，HTTP SSE 直调） | 复用本机 magpie 网关 | 默认停用（`enabled:false`）：只是模型通道，不是 Trae CN agent；上游 `trae-cn/*` 全量 429 U002 不可用，恢复后加 `--enable-traecn` |

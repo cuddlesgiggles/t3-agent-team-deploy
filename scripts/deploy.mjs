@@ -1232,7 +1232,10 @@ async function main() {
     writeRendered('codebuddy-edition-login.mjs', path.join(T3_DIR, 'bridges', 'codebuddy-edition-login.mjs'), vars);
   }
   if (detected.dsh) writeRendered('dsh-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'dsh-acp-launcher.mjs'), vars);
-  if (detected.raccoon) writeRendered('raccoon-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'raccoon-acp-launcher.mjs'), vars);
+  if (detected.raccoon) {
+    writeRendered('raccoon-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'raccoon-acp-launcher.mjs'), vars);
+    writeRendered('raccoon-t3-mcp-proxy.mjs', path.join(T3_DIR, 'bridges', 'raccoon-t3-mcp-proxy.mjs'), vars);
+  }
   if (detected.doubao) writeRendered('doubao-acp-proxy.mjs', path.join(T3_DIR, 'providers', 'doubao-acp-proxy.mjs'), vars);
   if (detected.deveco) writeRendered('deveco-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'deveco-acp-launcher.mjs'), vars);
   if (detected.antigravity) writeRendered('antigravity-acp-launcher.mjs', path.join(T3_DIR, 'providers', 'antigravity-acp-launcher.mjs'), vars);
@@ -1402,6 +1405,48 @@ async function main() {
     summary.written.push(settingsPath);
   } else {
     log(`[dry-run] would merge providerInstances: ${Object.keys(entries).join(', ')} -> ${settingsPath}`);
+  }
+
+  // Raccoon (box-agent) ignores ACP session/new.mcpServers and only loads MCP servers from
+  // ~/.box-agent/config/mcp.json; register a stable `t3-code` proxy entry there so raccoon agents
+  // can call T3's delegation tools (orchestrator_capabilities / delegate_task / task_status).
+  // The launcher writes per-thread bridge info to <T3_DIR>/home/raccoon-t3-mcp/box-<box-agent-pid>.json
+  // and the proxy picks it up via process.ppid (box-agent pid); without it the proxy is an empty stub.
+  if (detected.raccoon) {
+    const mcpPath = path.join(detected.raccoon.boxHome, 'config', 'mcp.json');
+    const t3McpEntry = {
+      description: 'T3 Code delegation tools (delegate_task / orchestrator_capabilities / task_status) via raccoon-t3-mcp-proxy',
+      command: toFwd(nodeExe),
+      args: [toFwd(path.join(T3_DIR, 'bridges', 'raccoon-t3-mcp-proxy.mjs'))],
+      alwaysLoad: true,
+      disabled: false,
+      connect_timeout: 30,
+      execute_timeout: 600,
+    };
+    try {
+      let doc = { mcpServers: {} };
+      if (isFile(mcpPath)) {
+        try { doc = JSON.parse(fs.readFileSync(mcpPath, 'utf8')) || { mcpServers: {} }; }
+        catch { addWarning(`小浣熊 mcp.json 解析失败，已跳过 t3-code 委派入口注入: ${mcpPath}`); doc = null; }
+      }
+      if (doc) {
+        if (!doc.mcpServers || typeof doc.mcpServers !== 'object') doc.mcpServers = {};
+        const prev = JSON.stringify(doc.mcpServers['t3-code'] || null);
+        doc.mcpServers['t3-code'] = t3McpEntry;
+        if (prev !== JSON.stringify(t3McpEntry)) {
+          if (args.dryRun) {
+            log(`[dry-run] would upsert mcpServers['t3-code'] -> ${mcpPath}`);
+          } else {
+            ensureDir(path.dirname(mcpPath));
+            if (isFile(mcpPath)) fs.copyFileSync(mcpPath, mcpPath + '.bak-' + Date.now());
+            fs.writeFileSync(mcpPath, JSON.stringify(doc, null, 2), 'utf8');
+            summary.written.push(mcpPath);
+          }
+        }
+      }
+    } catch (e) {
+      addWarning(`小浣熊 mcp.json 注入 t3-code 委派入口失败: ${e.message}`);
+    }
   }
 
   // summary of detected providers

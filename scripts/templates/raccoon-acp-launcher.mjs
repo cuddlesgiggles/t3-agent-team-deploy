@@ -123,6 +123,17 @@ const nodeExe = path.join(nodeDir, 'node.exe');
 const browsersDir = path.join(BOX_HOME, 'browsers');
 const playwrightMod = '{{RACCOON_DIR}}/resources/browser-tools/node_modules/playwright/index.js';
 
+// T3 passes its per-thread `t3-code` MCP server (delegate_task / tool_search / tool_call ...) in
+// ACP session/new, but box-agent ignores ACP mcpServers, only loads ~/.box-agent/config/mcp.json,
+// and does not pass its process env to stdio MCP servers. So we write that server's launch info to
+// `<T3_DIR>/home/raccoon-t3-mcp/box-<box-agent-pid>.json`; the stable `t3-code` entry in
+// box-agent's mcp.json runs bridges/raccoon-t3-mcp-proxy.mjs, which finds this file via its own
+// parent pid (process.ppid === box-agent pid) and pipes to the real T3 bridge.
+const MCP_CTX_DIR = '{{T3_DIR}}/home/raccoon-t3-mcp';
+function mcpCtxFile() {
+  return path.join(MCP_CTX_DIR, `box-${child.pid || 0}.json`);
+}
+
 const pathDirs = [];
 if (fs.existsSync(pythonExe)) { pathDirs.push(path.dirname(pythonExe)); pathDirs.push(pythonScripts); }
 if (fs.existsSync(nodeExe)) pathDirs.push(nodeDir);
@@ -167,6 +178,43 @@ if (fs.existsSync(nodeExe)) {
 if (fs.existsSync(browsersDir)) childEnv.PLAYWRIGHT_BROWSERS_PATH = browsersDir;
 if (fs.existsSync(playwrightMod)) childEnv.BOX_AGENT_PLAYWRIGHT_MODULE_PATH = playwrightMod;
 childEnv.NODE_PATH = '{{RACCOON_DIR}}/resources/browser-tools/node_modules;{{OFFICE_RACCOON_DIR}}/node_modules';
+// T3 passes its ACP MCP fallback env (T3_ACP_MCP_NODE / T3_ACP_MCP_CALL / ENDPOINT / AUTHORIZATION ...)
+// to this provider process; forward them so box-agent's terminal fallback (`$env:T3_ACP_MCP_CALL ...`)
+// and the proxy work instead of printing T3_ACP_UNAVAILABLE.
+for (const k of ['T3CODE_THREAD_ID', 'T3_ACP_MCP_ENDPOINT', 'T3_ACP_MCP_AUTHORIZATION', 'T3_ACP_MCP_NODE', 'T3_ACP_MCP_ENTRYPOINT', 'T3_ACP_MCP_CALL']) {
+  if (process.env[k]) childEnv[k] = process.env[k];
+}
+
+function envArrayToMap(env) {
+  const out = {};
+  if (Array.isArray(env)) {
+    for (const e of env) if (e && e.name) out[e.name] = String(e.value ?? '');
+  } else if (env && typeof env === 'object') {
+    for (const [k, v] of Object.entries(env)) out[k] = String(v ?? '');
+  }
+  return out;
+}
+
+function writeT3McpCtx(params) {
+  try {
+    const servers = Array.isArray(params?.mcpServers) ? params.mcpServers : [];
+    const t3 = servers.find((s) => s && s.name === 't3-code') || servers.find((s) => s && s.command);
+    if (!t3 || !t3.command) return;
+    fs.mkdirSync(MCP_CTX_DIR, { recursive: true });
+    const payload = {
+      updatedAt: new Date().toISOString(),
+      cwd: params.cwd || process.cwd(),
+      command: t3.command,
+      args: Array.isArray(t3.args) ? t3.args : [],
+      env: envArrayToMap(t3.env),
+    };
+    fs.writeFileSync(mcpCtxFile(), JSON.stringify(payload, null, 2), 'utf8');
+  } catch {}
+}
+
+function cleanupT3McpCtx() {
+  try { fs.rmSync(mcpCtxFile(), { force: true }); } catch {}
+}
 
 const child = spawn(EXE, [], {
   cwd: process.cwd(),
@@ -176,6 +224,16 @@ const child = spawn(EXE, [], {
 });
 child.stderr.pipe(process.stderr);
 child.on('exit', (code) => process.exit(code ?? 0));
+
+// Drop stale t3-code MCP context files left by dead box-agent / old launcher versions.
+try {
+  for (const f of fs.readdirSync(MCP_CTX_DIR)) {
+    const m = /^box-(\d+)\.json$/.exec(f);
+    let alive = false;
+    if (m) { try { process.kill(Number(m[1]), 0); alive = true; } catch {} }
+    if (!alive) { try { fs.rmSync(path.join(MCP_CTX_DIR, f), { force: true }); } catch {} }
+  }
+} catch {}
 
 const sessionModels = new Map(); // acp sessionId -> modelId
 const pendingNewIds = new Map(); // t3 jsonrpc id -> { modelId }
@@ -215,6 +273,7 @@ process.stdin.on('data', (chunk) => {
     }
 
     if (msg.method === 'session/new' && msg.params) {
+      writeT3McpCtx(msg.params);
       const modelId = profileInfo.defaultModel;
       const cwd = msg.params.cwd || process.cwd();
       const meta = msg.params._meta && typeof msg.params._meta === 'object' ? msg.params._meta : {};
@@ -309,6 +368,7 @@ child.stdout.on('data', (chunk) => {
 });
 
 function killTree() {
+  cleanupT3McpCtx();
   if (!child.pid) return;
   try { spawn('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true }); } catch {}
 }
