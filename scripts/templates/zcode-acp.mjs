@@ -53,24 +53,22 @@ function copyIfNewer(src, dst) {
 // ZCode CLI 没有 --model 参数：每次无头调用默认取个人 provider_config.json 的 modelOrder 首个模型。
 // 这里通过在调用期间临时写入隔离副本的 defaultModelSelection 来指定 magpie 模型，结束后恢复原值。
 const PERSONAL_CONFIG = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG || path.join(T3_ZCODE_DIR, 'v2', 'provider_config.json');
+// 名称统一带 [完整 modelId]，保证 T3 下拉显示的就是实际会执行的模型（也避免 auto/* 与直连同名模型混淆）
 const MAGPIE_MODELS = [
-  { modelId: 'autoclaw-cn/zai_glm-5.4', name: 'magpie · GLM-5.4 (autoclaw-cn)', description: '已验证可用 · magpie → autoclaw-cn' },
-  { modelId: 'officeace/glm-5.3-flash', name: 'magpie · GLM-5.3-Flash (officeace)', description: '已验证可用 · magpie → officeace' },
-  { modelId: 'group/free', name: 'magpie · 免费组 (group/free)', description: '已验证可用 · magpie → group/free' },
-  { modelId: 'doubao/deepseek-v4-1-flash', name: 'magpie · DeepSeek-V4.1-Flash (doubao)', description: '已验证可用 · magpie → doubao' },
-  { modelId: 'intern-inkstone/deepseek-v4.1-flash-1214', name: 'magpie · DeepSeek-V4.1-Flash-1214 (intern-inkstone)', description: '已验证可用 · magpie → intern-inkstone' },
-  { modelId: 'sensenova-token-plan/deepseek-flash', name: 'magpie · DeepSeek-Flash (sensenova)', description: '已验证可用 · ZCode 桌面默认同款' },
-  { modelId: 'minimax-code/MiniMax-M3.1-Flash', name: 'magpie · MiniMax-M3.1-Flash', description: '已验证可用 · L 档低耗' },
-  { modelId: 'astudio/spark-x2.6', name: 'magpie · Spark-X2.6 (astudio)', description: '已验证可用' },
+  { modelId: 'autoclaw-cn/zai_glm-5.4', name: 'magpie · GLM-5.4 [autoclaw-cn/zai_glm-5.4]', description: '已验证可用 · magpie → autoclaw-cn' },
+  { modelId: 'officeace/glm-5.3-flash', name: 'magpie · GLM-5.3-Flash [officeace/glm-5.3-flash]', description: '已验证可用 · magpie → officeace' },
+  { modelId: 'group/free', name: 'magpie · free [group/free]', description: '已验证可用 · magpie → group/free' },
+  { modelId: 'doubao/deepseek-v4-1-flash', name: 'magpie · DeepSeek-V4.1-Flash [doubao/deepseek-v4-1-flash]', description: '已验证可用 · magpie → doubao' },
+  { modelId: 'intern-inkstone/deepseek-v4.1-flash-1214', name: 'magpie · DeepSeek-V4.1-Flash-1214 [intern-inkstone/deepseek-v4.1-flash-1214]', description: '已验证可用 · magpie → intern-inkstone' },
+  { modelId: 'sensenova-token-plan/deepseek-flash', name: 'magpie · DeepSeek-Flash [sensenova-token-plan/deepseek-flash]', description: '已验证可用 · ZCode 桌面默认同款' },
+  { modelId: 'minimax-code/MiniMax-M3.1-Flash', name: 'magpie · MiniMax-M3.1-Flash [minimax-code/MiniMax-M3.1-Flash]', description: '已验证可用 · L 档低耗' },
+  { modelId: 'astudio/spark-x2.6', name: 'magpie · Spark-X2.6 [astudio/spark-x2.6]', description: '已验证可用' },
 ];
-const STATIC_MODEL_LIST = [
-  { modelId: 'zcode-default', name: 'ZCode 默认模型 (magpie 默认)', description: 'Use the model configured in ZCode desktop / magpie default' },
-  ...MAGPIE_MODELS,
-];
+const ZCODE_DEFAULT_MODEL = { modelId: 'zcode-default', name: 'ZCode 默认模型 [zcode-default]', description: '按 ZCode 桌面默认模型执行；未配置时回退 autoclaw-cn/zai_glm-5.4' };
+const STATIC_MODEL_LIST = [ZCODE_DEFAULT_MODEL, ...MAGPIE_MODELS];
 // 动态拉取 magpie 网关当前全部供应商模型（用户要求 zcode 下拉包含 magpie 所有模型）
 // 加固：先用上次成功的本地缓存（避免 magpie 瞬时不可达/超时回退到 7 个静态模型），后台重试 3 次刷新并写回缓存
 const MODEL_CACHE_FILE = process.env.ZCODE_MAGPIE_MODEL_CACHE || '{{T3_DIR}}/home/caches/zcode-magpie-models.json';
-const ZCODE_DEFAULT_MODEL = { modelId: 'zcode-default', name: 'ZCode 默认模型 (magpie 默认)', description: 'Use the model configured in ZCode desktop / magpie default' };
 let ZCODE_MODEL_LIST = STATIC_MODEL_LIST;
 const PREFERRED_VENDORS = ['autoclaw-cn', 'autoclaw', 'officeace', 'doubao', 'group', 'intern-inkstone', 'astudio', 'loomy', 'dumate', 'opencode-zen-free', 'our-free-model', 'minimax-code', 'baizhi', 'kiro', 'sensenova-token-plan'];
 const KNOWN_BAD_VENDORS = ['trae-cn', 'zcode', 'qoder', 'qoder-cn', 'cline', 'gemini-web', 'longcat', 'siliconflow', 'grok', 'qiniu'];
@@ -98,13 +96,31 @@ function resolveDefaultModel() {
 }
 function normalizeMagpieModels(list) {
   return sortByVendor((Array.isArray(list) ? list : [])
-    .map((m) => ({ modelId: String(m.id), name: m.display_name ? `magpie · ${m.display_name} (${m.owned_by || ''})` : String(m.id), description: `magpie · owned_by=${m.owned_by || ''}` }))
+    .map((m) => {
+      const id = String(m.id);
+      const vendor = id.split('/')[0];
+      const label = m.display_name ? String(m.display_name) : id;
+      const ownerNote = m.owned_by && m.owned_by !== vendor ? ` · owned_by=${m.owned_by}` : '';
+      return {
+        modelId: id,
+        name: `magpie · ${label} [${id}]`,
+        description: `magpie · id=${id} · vendor=${vendor}${ownerNote}`,
+      };
+    })
     .filter((m) => m.modelId));
+}
+function ensureExplicitIdName(m) {
+  const id = String(m?.modelId || '');
+  if (!id) return m;
+  const name = String(m.name || id);
+  if (name.includes(`[${id}]`)) return m;
+  return { ...m, name: `${name} [${id}]` };
 }
 try {
   const cached = JSON.parse(fs.readFileSync(MODEL_CACHE_FILE, 'utf8'));
   if (Array.isArray(cached) && cached.length > 0) {
-    ZCODE_MODEL_LIST = [ZCODE_DEFAULT_MODEL, ...sortByVendor(cached)];
+    const fixed = cached.map(ensureExplicitIdName);
+    ZCODE_MODEL_LIST = [ZCODE_DEFAULT_MODEL, ...sortByVendor(fixed)];
     process.stderr.write(`[zcode-bridge] 使用缓存 magpie 模型 ${cached.length} 个，后台刷新中\n`);
   }
 } catch {}
@@ -413,11 +429,23 @@ async function handleRequest(msg) {
       case 'session/setModel': {
         const s = sessions.get(params?.sessionId);
         if (s) {
-          let raw = String(params?.modelId ?? params?.model ?? s.modelId ?? 'zcode-default');
-          if (raw.startsWith('zcode/') && raw.length > 'zcode/'.length) raw = raw.slice('zcode/'.length);
-          if (raw === 'zcode-default' || KNOWN_MODELS.has(raw)) s.modelId = raw;
-          else if (raw.includes('/')) s.modelId = raw; // 允许透传任意 magpie provider/model
-          else s.modelId = 'zcode-default';
+          const raw = String(params?.modelId ?? params?.model ?? s.modelId ?? 'zcode-default').trim();
+          const isKnownId = (x) => x === 'zcode-default' || KNOWN_MODELS.has(x) || ZCODE_MODEL_LIST.some((m) => m.modelId === x);
+          let resolved;
+          if (isKnownId(raw)) {
+            // 精确命中当前模型列表：原样使用（magpie 自己就有 vendor 叫 zcode 的模型，如 zcode/GLM-5.4，绝不能剥前缀）
+            resolved = raw;
+          } else if (raw.startsWith('zcode/')) {
+            // 兼容带实例前缀的写法（zcode/zcode-default、zcode/<已知 slug>），仅在剥离后能命中已知模型时才剥
+            const stripped = raw.slice('zcode/'.length);
+            resolved = isKnownId(stripped) ? stripped : (raw.includes('/') ? raw : 'zcode-default');
+          } else if (raw.includes('/')) {
+            resolved = raw; // 允许透传任意 magpie provider/model
+          } else {
+            resolved = 'zcode-default';
+          }
+          s.modelId = resolved;
+          process.stderr.write(`[zcode-bridge] set_model ${s.id}: ${raw} -> ${resolved}\n`);
         }
         reply(id, {});
         break;
