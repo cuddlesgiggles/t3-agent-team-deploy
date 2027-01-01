@@ -65,10 +65,28 @@ const MAGPIE_MODELS = [
   { modelId: 'astudio/spark-x2.6', name: 'magpie · Spark-X2.6 [astudio/spark-x2.6]', description: '已验证可用' },
 ];
 const ZCODE_DEFAULT_MODEL = { modelId: 'zcode-default', name: 'ZCode 默认模型 [zcode-default]', description: '按 ZCode 桌面默认模型执行；未配置时回退 autoclaw-cn/zai_glm-5.4' };
-const STATIC_MODEL_LIST = [ZCODE_DEFAULT_MODEL, ...MAGPIE_MODELS];
-// 动态拉取 magpie 网关当前全部供应商模型（用户要求 zcode 下拉包含 magpie 所有模型）
-// 加固：先用上次成功的本地缓存（避免 magpie 瞬时不可达/超时回退到 7 个静态模型），后台重试 3 次刷新并写回缓存
+// 动态拉取 magpie 网关当前模型，并按 magpie 里 zcode 客户端的隐藏设置过滤（只保留 magpie 面板里 zcode 可见的模型）
+// 加固：先用上次成功的本地缓存（避免 magpie 瞬时不可达/超时回退到静态模型），后台重试 3 次刷新并写回缓存
 const MODEL_CACHE_FILE = process.env.ZCODE_MAGPIE_MODEL_CACHE || '{{T3_DIR}}/home/caches/zcode-magpie-models.json';
+const MAGPIE_SETTINGS_FILE = process.env.MAGPIE_SETTINGS_FILE || path.join(os.homedir(), '.config', 'magpie', 'settings.json');
+const MAGPIE_CLIENT_ID = process.env.ZCODE_MAGPIE_CLIENT || 'zcode';
+function loadHiddenModelIds() {
+  try {
+    const s = JSON.parse(fs.readFileSync(MAGPIE_SETTINGS_FILE, 'utf8'));
+    const arr = s?.hiddenModels?.[MAGPIE_CLIENT_ID];
+    if (Array.isArray(arr)) return new Set(arr.map(String));
+    return new Set();
+  } catch (e) {
+    process.stderr.write(`[zcode-bridge] 读取 magpie 隐藏模型设置失败（不过滤）: ${e?.message || e}\n`);
+    return null;
+  }
+}
+const HIDDEN_MODEL_IDS = loadHiddenModelIds();
+function filterVisibleModels(list) {
+  if (!HIDDEN_MODEL_IDS || HIDDEN_MODEL_IDS.size === 0) return list;
+  return list.filter((m) => !HIDDEN_MODEL_IDS.has(m.modelId));
+}
+const STATIC_MODEL_LIST = filterVisibleModels(MAGPIE_MODELS);
 let ZCODE_MODEL_LIST = STATIC_MODEL_LIST;
 const PREFERRED_VENDORS = ['autoclaw-cn', 'autoclaw', 'officeace', 'doubao', 'group', 'intern-inkstone', 'astudio', 'loomy', 'dumate', 'opencode-zen-free', 'our-free-model', 'minimax-code', 'baizhi', 'kiro', 'sensenova-token-plan'];
 const KNOWN_BAD_VENDORS = ['trae-cn', 'zcode', 'qoder', 'qoder-cn', 'cline', 'gemini-web', 'longcat', 'siliconflow', 'grok', 'qiniu'];
@@ -116,12 +134,19 @@ function ensureExplicitIdName(m) {
   if (name.includes(`[${id}]`)) return m;
   return { ...m, name: `${name} [${id}]` };
 }
+function initialModelId() {
+  const preferred = resolveDefaultModel();
+  if (ZCODE_MODEL_LIST.some((m) => m.modelId === preferred)) return preferred;
+  return ZCODE_MODEL_LIST[0]?.modelId || 'zcode-default';
+}
 try {
   const cached = JSON.parse(fs.readFileSync(MODEL_CACHE_FILE, 'utf8'));
   if (Array.isArray(cached) && cached.length > 0) {
-    const fixed = cached.map(ensureExplicitIdName);
-    ZCODE_MODEL_LIST = [ZCODE_DEFAULT_MODEL, ...sortByVendor(fixed)];
-    process.stderr.write(`[zcode-bridge] 使用缓存 magpie 模型 ${cached.length} 个，后台刷新中\n`);
+    const fixed = filterVisibleModels(cached.map(ensureExplicitIdName));
+    if (fixed.length > 0) {
+      ZCODE_MODEL_LIST = sortByVendor(fixed);
+      process.stderr.write(`[zcode-bridge] 使用缓存 magpie 模型 ${fixed.length} 个（原 ${cached.length}，已按 magpie zcode 可见性过滤），后台刷新中\n`);
+    }
   }
 } catch {}
 const modelListReady = (async () => {
@@ -129,11 +154,12 @@ const modelListReady = (async () => {
     try {
       const res = await fetch('http://127.0.0.1:3425/v1/models', { headers: { 'x-api-key': 'magpie', authorization: 'Bearer magpie' }, signal: AbortSignal.timeout(4000) });
       const j = await res.json();
-      const arr = normalizeMagpieModels(j.data || []);
+      const all = normalizeMagpieModels(j.data || []);
+      const arr = filterVisibleModels(all);
       if (arr.length) {
-        ZCODE_MODEL_LIST = [ZCODE_DEFAULT_MODEL, ...arr];
+        ZCODE_MODEL_LIST = arr;
         try { fs.mkdirSync(path.dirname(MODEL_CACHE_FILE), { recursive: true }); fs.writeFileSync(MODEL_CACHE_FILE, JSON.stringify(arr, null, 1), 'utf8'); } catch {}
-        process.stderr.write(`[zcode-bridge] 已加载 magpie 全部模型 ${arr.length} 个\n`);
+        process.stderr.write(`[zcode-bridge] 已加载 magpie 模型 ${arr.length} 个（全部 ${all.length}，按 magpie ${MAGPIE_CLIENT_ID} 可见性过滤）\n`);
         return;
       }
     } catch (e) {
@@ -143,7 +169,7 @@ const modelListReady = (async () => {
   }
   process.stderr.write('[zcode-bridge] 拉取 magpie 模型列表失败，使用缓存/静态列表\n');
 })();
-const KNOWN_MODELS = new Set(STATIC_MODEL_LIST.map((m) => m.modelId));
+const KNOWN_MODELS = new Set([ZCODE_DEFAULT_MODEL, ...MAGPIE_MODELS].map((m) => m.modelId));
 
 // 串行化「临时切模型 → 跑 CLI → 恢复」过程，避免同一桥进程内并发会话互相覆盖 defaultModelSelection
 let modelSwitchQueue = Promise.resolve();
@@ -406,18 +432,19 @@ async function handleRequest(msg) {
         if (ZCODE_MODEL_LIST.length <= STATIC_MODEL_LIST.length) await Promise.race([modelListReady, new Promise((r) => setTimeout(r, 4000))]);
         const sessionId = 'zcode-' + randomUUID();
         const modeId = mapModeId(params?.modes?.currentModeId ?? params?.modeId ?? 'edit');
+        const startModelId = initialModelId();
         sessions.set(sessionId, {
           id: sessionId,
           cwd: params?.cwd || process.cwd(),
           modeId,
-          modelId: 'zcode-default',
+          modelId: startModelId,
           zcodeSessionId: null,
           child: null,
         });
         reply(id, {
           sessionId,
           models: {
-            currentModelId: 'zcode-default',
+            currentModelId: startModelId,
             availableModels: ZCODE_MODEL_LIST,
           },
           modes: { currentModeId: modeId, availableModes: AVAILABLE_MODES },
