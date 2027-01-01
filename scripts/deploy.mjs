@@ -1218,6 +1218,7 @@ async function main() {
     ZHIPU_APP_EXE_FWD: detected.zhipu ? toFwd(detected.zhipu.exe) : '',
     ZHIPU_APP_EXE_WIN: detected.zhipu ? toWin(detected.zhipu.exe) : '',
     ZHIPU_USER_DATA_FWD: detected.zhipu ? toFwd(detected.zhipu.userData) : toFwd(path.join(APPDATA, 'ChatGLM')),
+    ZHIPU_USER_DATA_WIN: detected.zhipu ? toWin(detected.zhipu.userData) : toWin(path.join(APPDATA, 'ChatGLM')),
     TRAECN_APP_EXE_FWD: detected.traecnui ? toFwd(detected.traecnui.exe) : '',
     TRAECN_USER_DATA_FWD: detected.traecnui ? toFwd(detected.traecnui.userData) : toFwd(path.join(APPDATA, 'Trae CN')),
   };
@@ -1520,8 +1521,8 @@ async function main() {
     if (detected.scnet) lines.push('- SCnet (超算互联网)：通过本地命名管道桥接「计算服务」客户端（客户端未运行时会自动拉起），下拉 31 个模型（SCNet-Max / GLM-5.4 / Kimi-K3.1-Pro 等）。推理需 SCnet 账户余额充足；0 余额会返回 402 Insufficient Balance，请在 SCnet 客户端充值或领额度。桥接会自动清理对应会话，不堆积测试记录。');
     if (detected.grok) lines.push('- Grok (xAI Build)：走官方 `grok agent stdio`，默认 grok-4.6（可选 grok-4.5），T3 显示为 ready。注意：推理需能访问 auth.x.ai（外网代理有效）且 OAuth 未过期；若长时间无响应或鉴权失败，先保证代理可用再运行 Login-Grok.cmd 登录，或在包装器中设置 GROK_PROXY_URL 环境变量。');
     if (detected.traecn) lines.push('- Trae CN (magpie)：只是 Trae CN 的模型通道（bridges/trae-cn-acp.mjs 直连 magpie trae-cn/*），不是 Trae CN agent（Trae CN 为 VSCode 系 IDE，无 ACP/headless CLI）；上游自 2026-12-26 起全量 429 U002 不可用，故默认停用（enabled:false）；上游恢复后加 --enable-traecn 重新部署或手动把 settings.json 中 traecn.enabled 改 true。');
-    if (detected.zhipu) lines.push('- 智谱清言 (Zhipu)：走桌面 UI 桥 bridges/zhipu-ui-acp.mjs（CDP 驱动官方桌面端 agentmore.chatglm.cn，复用本机 C 端登录态；原生 UI 模型 GLM-5.3-Flash / GLM-5.3 / GLM-5.4，另自动加载 magpie 网关全部模型走 HTTP 直调）。桥接器会自动以 --remote-debugging-port=9333 启动桌面端；若你已手动打开智谱清言（无调试端口），请先从托盘完全退出再使用。未登录时双击 Login-Zhipu.cmd 打开桌面端登录后重试。属于 R 类受限客户端：只做纯前端任务委派，单账号、不并发、人工在场。');
-    if (detected.traecnui) lines.push('- Trae CN (桌面端 SOLO)：走桌面 UI 桥 bridges/traecn-ui-acp.mjs（CDP 驱动官方桌面端 Trae CN.exe --remote-debugging-port=9334，复用本机 Trae CN 登录态；模型列表从 SOLO 界面动态读取，受限模型需会员解锁）。桥接器会自动拉起桌面端；若你已手动打开 Trae CN（无调试端口），请先完全退出再使用；未登录时先在 Trae CN 窗口登录账号。属于 R 类受限客户端：单窗口串行、人工在场。');
+    if (detected.zhipu) lines.push('- 智谱清言 (Zhipu)：走桌面 UI 桥 bridges/zhipu-ui-acp.mjs（CDP 驱动官方桌面端 agentmore.chatglm.cn，复用本机 C 端登录态；原生 UI 模型 GLM-5.3-Flash / GLM-5.3 / GLM-5.4，另自动加载 magpie 网关全部模型走 HTTP 直调）。桥接器会自动以 --remote-debugging-port=9333 启动桌面端；若已有未开调试端口的智谱清言在运行，桥接器会自动结束旧实例并带端口重启。未登录或客户端窗口整片空白时，双击 Login-Zhipu.cmd（自动清理 ELECTRON_RUN_AS_NODE 等干扰变量、重置启动哨兵的 inprocess/safe 白屏降级模式并以 9333 启动），扫码/手机号登录后直接保持客户端运行即可。属于 R 类受限客户端：只做纯前端任务委派，单账号、不并发、人工在场。');
+    if (detected.traecnui) lines.push('- Trae CN (桌面端 SOLO)：走桌面 UI 桥 bridges/traecn-ui-acp.mjs（CDP 驱动官方桌面端 Trae CN.exe --remote-debugging-port=9334，复用本机 Trae CN 登录态；模型列表从 SOLO 界面动态读取，含「模型管理/添加模型」里通过服务商（供应商）添加的自定义模型，受限模型需会员解锁）。桥接器会自动拉起桌面端；若已有未开调试端口的 Trae CN 在运行，桥接器会自动结束旧实例并带端口重启。未登录时先在 Trae CN 窗口登录账号。属于 R 类受限客户端：单窗口串行、人工在场。');
     lines.push('');
     lines.push('三、命令行并行 / 冒烟测试（需要 T3 桌面端已运行）');
     lines.push('------------------------------------------------------------');

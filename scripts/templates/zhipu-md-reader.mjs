@@ -26,7 +26,7 @@
 // -----------------------------------------------------------------------------
 
 function pagePlugin() {
-  const VERSION = '1.0.0';
+  const VERSION = '1.0.1';
   if (window.__zhipuMdReader && window.__zhipuMdReader.version === VERSION) return window.__zhipuMdReader;
 
   const BLOCK_TAGS = new Set([
@@ -413,10 +413,12 @@ function pagePlugin() {
     return normalizeOut(blocks.join('\n\n'));
   }
 
-  // 智谱清言 .assistant-message-item 内的答案区：排除思考过程/任务过程块
+  // 智谱清言 .assistant-message-item 内的答案区：排除思考过程/任务过程块。
+  // 注意：.is-full-width 只是布局类（答案气泡 .part-bubble-container.flex.is-full-width 本身也带），
+  // 不能作为「思考块」的判据，否则会把真正的回答 markdown-body 全部过滤掉、退化为 innerText。
   function isThinkingBlock(m) {
     try {
-      return !!(m.closest && m.closest('.is-full-width, [class*=task-process], [class*=think], [class*=reason]'));
+      return !!(m.closest && m.closest('[class*=task-process], [class*=think], [class*=reason]'));
     } catch { return false; }
   }
   function topLevelMarkdownBodies(item) {
@@ -492,7 +494,7 @@ export function normalizeMarkdown(text) {
     .trim();
 }
 
-export const PLUGIN_VERSION = '1.0.0';
+export const PLUGIN_VERSION = '1.0.1';
 export const PLUGIN_ID = 'zhipu-md-reader';
 
 // 直接运行时可做自检：打印插件元信息

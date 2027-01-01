@@ -16,9 +16,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { PAGE_PLUGIN_SOURCE } from './plugins/zhipu-md-reader.mjs';
+import { PAGE_PLUGIN_SOURCE, PLUGIN_VERSION } from './plugins/zhipu-md-reader.mjs';
 
 const ZHIPU_APP_EXE = process.env.ZHIPU_APP_EXE || '{{ZHIPU_APP_EXE_FWD}}';
 const ZHIPU_USER_DATA = process.env.ZHIPU_USER_DATA || '{{ZHIPU_USER_DATA_FWD}}';
@@ -86,6 +86,26 @@ function logErr(...args) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// 未登录/登录失效：必须明确报错给 T3，而不是静默等待（页面处于游客态时点发送只会清空输入并弹出登录框）
+const LOGIN_REQUIRED_MSG = '智谱清言未登录或登录已失效：请打开智谱清言桌面端完成登录（扫码/手机号）后重试，登录后桥接会自动沿用登录态。';
+
+// 去掉智谱前端 UI 噪声（思考状态标签、暂停提示、重新回答按钮等），只保留真正的回答内容
+function sanitizeAnswer(text) {
+  let s = String(text == null ? '' : text);
+  if (!s) return '';
+  s = s.replace(/\r\n?/g, '\n');
+  s = s.replace(/^[ \t]*(?:正在思考|思考结束|思考了一会儿|思考中|重新回答)[ \t]*$/gm, '');
+  s = s.replace(/已暂停回答。可调整和补充信息，或换个任务。/g, '');
+  s = s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return s;
+}
+
+// 模型名精确匹配：避免 GLM-5.3 误命中 GLM-5.3-Flash
+function modelNameRegexSource(want) {
+  const esc = String(want).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return '(^|[^A-Za-z0-9.\\-])' + esc + '($|[^A-Za-z0-9\\-])';
+}
+
 // ---------------- ACP plumbing ----------------
 function writeMsg(obj) {
   try { process.stdout.write(JSON.stringify(obj) + '\n'); } catch {}
@@ -150,12 +170,55 @@ function isExeFile(p) {
   try { return Boolean(p) && fs.statSync(p).isFile(); } catch { return false; }
 }
 
+// 智谱清言进程是否在运行（Windows）
+function isZhipuRunning() {
+  if (process.platform !== 'win32') return false;
+  try {
+    const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq 智谱清言.exe', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    return /智谱清言\.exe/i.test(out);
+  } catch { return false; }
+}
+
+// 启动哨兵降级修复：startup-guard.json 处于 inprocess/safe 时，Electron 会带 --in-process-gpu 启动，
+// 在部分机器上表现为窗口内容区整片空白（CDP 截图正常、屏幕上看不到内容）。重新以 normal 模式启动；
+// 若 GPU 确实不可用，应用自身会在连续两次坏启动后重新降级，不会把客户端卡死。
+function resetStartupGuardIfDegraded() {
+  try {
+    const file = path.join(ZHIPU_USER_DATA, 'startup-guard.json');
+    if (!fs.existsSync(file)) return false;
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) || {};
+    if (raw.mode !== 'inprocess' && raw.mode !== 'safe') return false;
+    fs.writeFileSync(file, JSON.stringify({ badStarts: 0, lastStartAt: Date.now(), mode: 'normal', modeAt: 0, modeVersion: '' }), 'utf8');
+    logErr(`startup-guard was in "${raw.mode}" fallback mode (causes blank window); reset to normal GPU mode`);
+    return true;
+  } catch { return false; }
+}
+
+// 结束未开启调试端口的旧实例（普通方式启动/开机自启常驻托盘），以便带 --remote-debugging-port 重启
+function killZhipuProcesses() {
+  if (process.platform !== 'win32') return;
+  try {
+    execFileSync('taskkill', ['/F', '/IM', '智谱清言.exe'], { stdio: 'ignore', windowsHide: true, timeout: 8000 });
+  } catch {}
+}
+
 // 确保桌面端以调试端口运行
 async function ensureApp() {
   if (await cdpAlive()) return;
   if (!isExeFile(ZHIPU_APP_EXE)) {
     throw new Error(`未找到智谱清言桌面端：${ZHIPU_APP_EXE || '(未配置 ZHIPU_APP_EXE)'}。请先安装/重新部署（deploy.mjs 会自动检测），或用环境变量 ZHIPU_APP_EXE 指定 智谱清言.exe`);
   }
+  // 已有实例但没开调试端口（普通方式启动/开机自启常驻托盘）：桥接无法附着，自动结束旧实例再带端口重启
+  if (isZhipuRunning()) {
+    logErr('detected 智谱清言 running without CDP port; restarting it with debug port ...');
+    killZhipuProcesses();
+    const killDeadline = Date.now() + 8000;
+    while (Date.now() < killDeadline) {
+      await sleep(400);
+      if (!isZhipuRunning() && !(await cdpAlive())) break;
+    }
+  }
+  resetStartupGuardIfDegraded();
   logErr(`launching 智谱清言 with --remote-debugging-port=${CDP_PORT} ...`);
   try {
     const child = spawn(ZHIPU_APP_EXE, [`--remote-debugging-port=${CDP_PORT}`], {
@@ -175,7 +238,7 @@ async function ensureApp() {
   }
   throw new Error(
     `无法连接智谱清言调试端口（${CDP_HOST}:${CDP_PORT}）。` +
-    `若智谱清言已在运行（普通方式启动），请先在托盘完全退出它，然后重试——桥接器会自动以调试端口重新启动桌面端。`
+    `请双击 {{T3_DIR}}/Login-Zhipu.cmd 打开/修复智谱清言桌面端（会清理干扰环境变量并重置白屏降级模式）后重试。`
   );
 }
 
@@ -238,6 +301,18 @@ class CdpClient {
   close() { try { if (this.ws) this.ws.close(); } catch {} this.closed = true; }
 }
 
+// 轮询等待登录态就绪（非游客态且登录框未弹出）；超时返回 { ok:false }
+async function pollLoggedIn(evalFn, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  let st = null;
+  while (Date.now() < deadline) {
+    try { st = await evalFn(JS.state, 8000); } catch { st = null; }
+    if (st && !st.loginModal && !st.guest) return { ok: true, st };
+    await sleep(500);
+  }
+  return { ok: false, st };
+}
+
 let cdpClient = null;
 async function ensureConnected() {
   if (cdpClient && !cdpClient.closed && cdpClient.ws && cdpClient.ws.readyState === 1) return cdpClient;
@@ -263,9 +338,19 @@ async function ensureConnected() {
     await sleep(600);
   }
   if (ready) {
+    // 登录态校验：冷启动瞬间页面可能短暂处于游客态（token 同步需要 0.5~1s），先轮询等待登录态就绪；
+    // 若持续未登录/登录框可见，直接明确报错，避免 T3 侧长时间无任何输出（用户以为桥接卡死）。
+    const login = await pollLoggedIn((expr, t) => c.evalJs(expr, t), 5000);
+    if (!login.ok) {
+      c.close();
+      cdpClient = null;
+      throw new Error(LOGIN_REQUIRED_MSG);
+    }
     // 安装 Markdown 回执插件（DOM → Markdown 序列化器；页面重载后由 getState 惰性重装）
     try {
-      await c.evalJs(PAGE_PLUGIN_SOURCE, 8000);
+      if (!login.st || login.st.mdPluginVersion !== PLUGIN_VERSION) {
+        await c.evalJs(PAGE_PLUGIN_SOURCE, 8000);
+      }
     } catch (e) {
       logErr('md reader plugin install failed:', e?.message || String(e));
     }
@@ -306,6 +391,10 @@ const JS = {
     const items = [...document.querySelectorAll('.assistant-message-item')];
     const last = items[items.length - 1];
     const generating = !!(send && String(send.className).includes('--stop'));
+    const isVisible = (el) => { if (!el) return false; try { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity || 1) > 0; } catch { return false; } };
+    const loginModal = !!([...document.querySelectorAll('.login-container, .login-box, .login-background')].find(isVisible));
+    const guest = !!([...document.querySelectorAll('.sidebar-profile__guest-ava, .general-home__login-button')].find(isVisible));
+    const paused = !!(last && /已暂停回答/.test(String(last.innerText || '')));
     let lastText = '';
     let lastTextStable = '';
     if (last) {
@@ -317,7 +406,7 @@ const JS = {
         lastTextStable = r.stable || '';
       } else {
         // 只取「答案」块：排除思考过程块（.part-bubble-container.is-full-width / task-process-* / 带 think 的容器）
-        const mds = [...last.querySelectorAll('.markdown-body')].filter((m) => !m.closest('.is-full-width, [class*=task-process], [class*=think], [class*=reason]'));
+        const mds = [...last.querySelectorAll('.markdown-body')].filter((m) => !m.closest('[class*=task-process], [class*=think], [class*=reason]'));
         lastText = mds.length ? mds.map((e) => e.innerText || '').join('\\n') : '';
         lastTextStable = generating ? '' : lastText;
       }
@@ -338,6 +427,10 @@ const JS = {
       lastText,
       lastTextStable,
       mdPlugin: !!window.__zhipuMdReader,
+      mdPluginVersion: (window.__zhipuMdReader && window.__zhipuMdReader.version) || '',
+      loginModal,
+      guest,
+      paused,
     };
   })()`,
 
@@ -368,14 +461,15 @@ const JS = {
   modelOpen: (want) => `(() => {
     const btn = document.querySelector('.think-mode-button');
     if (!btn) return { ok: false, reason: 'no-model-button' };
-    if (String(btn.innerText || '').includes(${JSON.stringify(want)})) return { ok: true, changed: false };
+    if (new RegExp(${JSON.stringify(modelNameRegexSource(want))}).test(String(btn.innerText || ''))) return { ok: true, changed: false };
     btn.click();
     return { ok: true, changed: true };
   })()`,
 
   modelPick: (want) => `(() => {
     const rows = [...document.querySelectorAll('.sender-think-menu__row--model')];
-    const hit = rows.find((r) => { const s = r.querySelector('strong'); return s && String(s.textContent || '').trim() === ${JSON.stringify(want)}; });
+    const re = new RegExp(${JSON.stringify(modelNameRegexSource(want))});
+    const hit = rows.find((r) => { const s = r.querySelector('strong'); return s && re.test(String(s.textContent || '').trim()); });
     if (!hit) return { ok: false, found: rows.map((r) => { const s = r.querySelector('strong'); return s ? String(s.textContent || '').trim() : ''; }) };
     hit.click();
     return { ok: true };
@@ -414,8 +508,8 @@ const openConversationJs = (convId) => `(() => {
 
 async function getState() {
   const st = await ev(JS.state);
-  if (st && st.mdPlugin !== true) {
-    // 页面刷新/跳转后插件丢失时惰性重装，下一轮轮询生效
+  if (st && st.mdPluginVersion !== PLUGIN_VERSION) {
+    // 页面刷新/跳转后插件丢失或版本过期时惰性重装，下一轮轮询生效
     try { await ev(PAGE_PLUGIN_SOURCE, 8000); } catch {}
   }
   return st;
@@ -470,7 +564,7 @@ async function ensureModel(want) {
     }
     await sleep(400);
     const st = await getState();
-    if (!String(st.modelText || '').includes(want)) {
+    if (!new RegExp(modelNameRegexSource(want)).test(String(st.modelText || ''))) {
       logErr('model switch: verify failed, current =', st.modelText);
       return false;
     }
@@ -498,6 +592,16 @@ async function acquireFileLock() {
       try {
         const st = fs.statSync(LOCK_PATH);
         if (Date.now() - st.mtimeMs > LOCK_STALE_MS) { fs.rmSync(LOCK_PATH, { force: true }); continue; }
+        // 死进程检测：持锁进程已退出时立即清锁，不必等 10 分钟
+        let dead = false;
+        try {
+          const info = JSON.parse(fs.readFileSync(LOCK_PATH, 'utf8'));
+          if (info && Number(info.pid) > 0) {
+            try { process.kill(Number(info.pid), 0); }
+            catch (ke) { if (ke && ke.code === 'ESRCH') dead = true; }
+          }
+        } catch {}
+        if (dead) { logErr('removing stale lock of dead pid'); fs.rmSync(LOCK_PATH, { force: true }); continue; }
       } catch {}
       await sleep(700);
     }
@@ -601,6 +705,12 @@ async function runPrompt(session, text) {
   await ev(JS.closePopups).catch(() => {});
   try { await ev(JS.ensureChatMode); } catch {}
 
+  // 0) 登录态：未登录时页面点发送只会清空输入并弹登录框，不会产生任何回复 —— 必须明确报错而不是空等
+  {
+    const login = await pollLoggedIn((expr, t) => ev(expr, t), 3000);
+    if (!login.ok) throw new Error(LOGIN_REQUIRED_MSG);
+  }
+
   // 1) 对话定位：已有 convId → 打开；否则新建
   if (session.convId) {
     const ok = await openConversation(session.convId);
@@ -652,13 +762,18 @@ async function runPrompt(session, text) {
     await sleep(400);
     let st;
     try { st = await getState(); } catch (e) { logErr('state poll error:', e?.message || String(e)); continue; }
+    // 取消后不再回传任何内容（智谱被停止后会显示「已暂停回答…重新回答」，不能当作回答发给 T3）
+    if (session.aborted) {
+      try { await ev(JS.clickStop); } catch {}
+      return { cancelled: true };
+    }
     if (!session.convId && st.convId) session.convId = st.convId;
     if (st.assistantCount > before.assistantCount) {
       gotReply = true;
-      const full = st.lastText || '';
+      const full = sanitizeAnswer(st.lastText || '');
       // 流式阶段只发送已完成的 Markdown 顶层块（lastTextStable），保证追加到 T3 的文本
       // 始终是最终结果的严格前缀；生成结束后再一次性补齐剩余部分。
-      const emit = st.generating ? (st.lastTextStable || '') : full;
+      const emit = sanitizeAnswer(st.generating ? (st.lastTextStable || '') : full);
       if (emit) {
         if (emit.startsWith(lastText)) {
           if (emit.length > lastText.length) {
@@ -671,6 +786,10 @@ async function runPrompt(session, text) {
         } else {
           logErr('markdown stream changed non-prefix; waiting for final sync');
         }
+      }
+      if (!st.generating && st.paused && !full.trim()) {
+        // 非 T3 取消、但智谱自己停在「已暂停回答」（服务端终止/页面被中断）：立即报错而不是空等 30 分钟
+        throw new Error('智谱清言已暂停回答（可能被服务端终止或页面被中断），请在 T3 重试。');
       }
       if (!st.generating && full.trim()) {
         stable++;
@@ -691,10 +810,18 @@ async function runPrompt(session, text) {
       } else {
         stable = 0;
       }
-    } else if (Date.now() - start > 12000 && !st.generating && st.sendDisabled) {
-      const bodyHint = await ev(`(document.body.innerText || '').slice(0, 4000)`).catch(() => '');
-      if (/额度|积分不足|登录|验证|频繁|上限/.test(String(bodyHint))) {
-        throw new Error('智谱清言未返回内容：可能积分不足/未登录/触发验证，请查看桌面端窗口提示。');
+    } else {
+      const waited = Date.now() - start;
+      // 发送后消息没被接收（仍停留首页、输入框被清空、无新消息、登录框弹出/游客态）→ 未登录，快速失败
+      if (waited > 4000 && !st.generating && !st.convId && st.rows === 0 && (st.loginModal || st.guest)) {
+        throw new Error(LOGIN_REQUIRED_MSG);
+      }
+      if (waited > 12000 && !st.generating && st.sendDisabled) {
+        if (st.loginModal || st.guest) throw new Error(LOGIN_REQUIRED_MSG);
+        const bodyHint = await ev(`(document.body.innerText || '').slice(0, 4000)`).catch(() => '');
+        if (/额度|积分不足|登录|验证|频繁|上限/.test(String(bodyHint))) {
+          throw new Error('智谱清言未返回内容：可能积分不足/未登录/触发验证，请查看桌面端窗口提示。');
+        }
       }
     }
   }
@@ -710,7 +837,7 @@ async function handleRequest(msg) {
       case 'initialize':
         reply(id, {
           protocolVersion: 1,
-          agentInfo: { name: '智谱清言 (via T3 UI bridge)', version: '2.1.0' },
+          agentInfo: { name: '智谱清言 (via T3 UI bridge)', version: '2.2.1' },
           agentCapabilities: {
             loadSession: false,
             promptCapabilities: { text: true, image: false, audio: false, embeddedContext: true },

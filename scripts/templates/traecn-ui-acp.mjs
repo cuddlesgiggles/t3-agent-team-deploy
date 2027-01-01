@@ -6,6 +6,9 @@
 // 通过 CDP 驱动 SOLO 界面：新建任务 → 选模型 → 填输入框点发送 → 轮询最后一条助手回复增量回传。
 // 属于 R 类（桌面 UI 桥）：只经界面输入框派任务、读回复；不改配置/不调内部接口；单账号、不并发、人工在场。
 // 同一时间只允许一个任务（跨进程文件锁 + 进程内队列），因为桌面端同一窗口只有一个任务视图。
+// 模型/供应商：模型列表在 session/new 时从 SOLO 模型下拉刷新（含“通过服务商添加”的自定义模型）；
+// 下拉用合成 Pointer 事件打开/点选（不依赖窗口焦点、不会误点下层界面）；Trae CN 停留在
+// 「模型管理/添加模型（服务商）」页面或弹窗时一律不操作，避免干扰用户的供应商/自定义模型配置。
 //
 // ACP methods: initialize, session/new, session/set_model, session/set_config_option,
 //              session/prompt, session/cancel, session/close, session/delete.
@@ -320,13 +323,51 @@ async function clickAt(x, y) {
   await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
   await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
 }
-// 打开 SOLO 模型下拉：新旧界面统一用真实鼠标点击触发 Radix combobox
+// 读取 SOLO 对话界面状态（是否被设置页/弹窗遮挡、模型下拉是否已打开）
+async function getUiState() {
+  try { return await ev(JS.uiState); } catch { return null; }
+}
+// 等待模型下拉 portal 出现；返回 modelMenuState（或 null）
+async function waitMenuOpen(timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await sleep(200);
+    const m = await ev(JS.modelMenuState).catch(() => null);
+    if (m && m.open) return m;
+  }
+  return null;
+}
+// 关闭模型下拉（合成 Esc 优先，不依赖窗口焦点；不行再用 CDP 键盘 Esc）
+async function closeModelMenu() {
+  try {
+    const m = await ev(JS.modelMenuState).catch(() => null);
+    if (!m || !m.open) return;
+    await ev(JS.closeMenu).catch(() => {});
+    await sleep(220);
+    const still = await ev(JS.modelMenuState).catch(() => null);
+    if (still && still.open) await keyPress('Escape', 'Escape', 27).catch(() => {});
+  } catch {}
+}
+// 打开 SOLO 模型下拉：
+// 1) 先合成 Pointer 事件（不依赖窗口焦点/鼠标坐标，窗口最小化或被遮挡时也能用，且不会误点下层界面）；
+// 2) 旧版界面若合成事件打不开，再退回真实鼠标点击（仅当触发按钮确实未被遮挡时）。
+// 注意：Trae CN 停留在「设置/模型管理/添加模型（服务商、自定义模型）」页面或弹窗时直接拒绝操作，
+// 绝不向设置页发送鼠标点击，避免破坏用户配置服务商/自定义模型的流程。
 async function openModelMenu() {
-  const rect = await ev(`(() => { const b = document.querySelector('button.icd-model-select-trigger, button.core-model-select-trigger'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
-  if (!rect) return 'no-model-button';
-  await clickAt(rect.x, rect.y);
-  await sleep(250);
-  return 'opened';
+  const ui = await getUiState();
+  if (!ui || !ui.hasTrigger) return 'no-model-button';
+  if (ui.settings || ui.modal) return 'ui-blocked';
+  if (ui.portal) return 'already-open';
+  await ev(JS.openMenuSynthetic).catch(() => {});
+  if (await waitMenuOpen(1800)) return 'opened';
+  if (ui.chatVisible) {
+    const rect = await ev(`(() => { const b = document.querySelector('button.icd-model-select-trigger, button.core-model-select-trigger'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    if (rect) {
+      await clickAt(rect.x, rect.y);
+      if (await waitMenuOpen(1800)) return 'opened';
+    }
+  }
+  return 'menu-did-not-open';
 }
 async function insertText(text) {
   const c = await ensureConnected();
@@ -386,7 +427,14 @@ const JS = {
       generating,
       sendExists: !!sendBtn,
       sendDisabled: !!(sendBtn && (sendBtn.disabled || String(sendBtn.className).includes('disabled'))),
-      modelText: modelBtn ? String(modelBtn.innerText || '').replace(/\\n/g, ' ').trim() : '',
+      modelText: modelBtn ? (() => {
+        // 新版 SOLO：button.core-model-select-trigger > .core-model-select-trigger-value（只含模型名）
+        const v = modelBtn.querySelector('.core-model-select-trigger-value');
+        return String((v ? v.innerText : modelBtn.innerText) || '').replace(/\\n/g, ' ').trim();
+      })() : '',
+      // 是否停留在「设置 / 模型管理 / 添加模型（服务商、自定义模型）」页面或弹窗：
+      // 桥接不会在设置页上做任何点击/输入，避免干扰用户配置服务商与自定义模型。
+      settingsOpen: !!document.querySelector('.icu-settings-title-content, .back-to-app-container, .icd-modal-overlay, .icd-modal-content'),
       loggedIn: profile ? String(profile.getAttribute('islogin')) : null,
       bodyTail: (document.body.innerText || '').slice(-1200),
     };
@@ -440,17 +488,79 @@ const JS = {
     return document.activeElement === b ? 'focused' : 'not-focused';
   })()`,
 
+  // 判断 SOLO 对话界面是否真的在前台可见（没有被「模型管理」设置页 / 添加模型弹窗遮挡）。
+  // 桥接只允许在对话界面上操作模型下拉；用户正在配置服务商/自定义模型时绝不点击任何东西。
+  uiState: `(() => {
+    const b = document.querySelector('button.icd-model-select-trigger, button.core-model-select-trigger');
+    const settings = !!document.querySelector('.icu-settings-title-content, .back-to-app-container');
+    const modal = !!document.querySelector('.icd-modal-overlay, .icd-modal-content');
+    const portal = !!document.querySelector('.icube-model-select-portal-content, .core-model-select-portal-content');
+    if (!b) return { hasTrigger: false, chatVisible: false, settings, modal, portal };
+    if (portal) return { hasTrigger: true, chatVisible: !settings && !modal, settings, modal, portal };
+    const r = b.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return { hasTrigger: true, chatVisible: false, settings, modal, portal };
+    const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+    const top = (cx >= 0 && cy >= 0 && cx <= innerWidth && cy <= innerHeight) ? document.elementFromPoint(cx, cy) : null;
+    const hit = !!(top && (top === b || b.contains(top) || (top.closest && top.closest('button.icd-model-select-trigger, button.core-model-select-trigger'))));
+    return { hasTrigger: true, chatVisible: hit && !settings && !modal, settings, modal, portal };
+  })()`,
+
+  // 合成 Pointer 事件打开 Radix 模型下拉：不依赖窗口焦点/鼠标坐标（窗口最小化或被遮挡时也可用），
+  // 事件只发给触发按钮本身，不会像真实鼠标点击那样误点到下层界面（例如模型管理页上的按钮）。
+  openMenuSynthetic: `(() => {
+    const b = document.querySelector('button.icd-model-select-trigger, button.core-model-select-trigger');
+    if (!b) return 'no-model-button';
+    const r = b.getBoundingClientRect();
+    const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+    const fire = (el, type) => {
+      const Ctor = /^pointer/.test(type) ? PointerEvent : MouseEvent;
+      el.dispatchEvent(new Ctor(type, {
+        bubbles: true, cancelable: true, composed: true, view: window, button: 0,
+        buttons: /down|move/.test(type) ? 1 : 0, clientX: cx, clientY: cy,
+        pointerId: 1, pointerType: 'mouse', isPrimary: true,
+      }));
+    };
+    fire(b, 'pointerover'); fire(b, 'pointermove');
+    fire(b, 'pointerdown'); fire(b, 'mousedown');
+    fire(b, 'pointerup'); fire(b, 'mouseup'); fire(b, 'click');
+    return 'dispatched';
+  })()`,
+
+  closeMenu: `(() => {
+    const portal = document.querySelector('.icube-model-select-portal-content, .core-model-select-portal-content');
+    if (!portal) return 'not-open';
+    portal.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+    return 'esc-dispatched';
+  })()`,
+
   modelMenuState: `(() => {
     const portal = document.querySelector('.icube-model-select-portal-content, .core-model-select-portal-content');
     if (!portal) return { open: false };
     const sw = portal.querySelector('.core-auto-mode-switch input[role="switch"]');
-    const items = [...portal.querySelectorAll('.icube-model-select-portal-model-item, .core-model-select-model-item, [role="option"]')].map((e) => ({
-      name: String(e.innerText || '').split('\\n')[0].trim(),
-      disabled: e.getAttribute('aria-disabled') === 'true'
-        || String(e.className || '').includes('restricted')
-        || String(e.className || '').includes('disabled')
-        || !!e.querySelector('.core-model-select-model-item-lock'),
-    }));
+    const nameOf = (e) => {
+      const n = e.querySelector('.core-model-select-model-item-name, .icube-model-select-portal-model-item-name');
+      return String((n && (n.getAttribute('title') || n.textContent)) || String(e.innerText || '').split('\\n')[0] || '').trim();
+    };
+    const groupOf = (e) => {
+      const g = e.closest('.core-model-select-model-group, [role="group"]');
+      const l = g && g.querySelector('.core-model-select-model-group-label');
+      return l ? String(l.textContent || '').trim() : '';
+    };
+    const seen = new Set();
+    const items = [];
+    for (const e of portal.querySelectorAll('.icube-model-select-portal-model-item, .core-model-select-model-item, [role="option"]')) {
+      const name = nameOf(e);
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      items.push({
+        name,
+        group: groupOf(e),
+        disabled: e.getAttribute('aria-disabled') === 'true'
+          || String(e.className || '').includes('restricted')
+          || String(e.className || '').includes('disabled')
+          || !!e.querySelector('.core-model-select-model-item-lock'),
+      });
+    }
     return { open: true, autoOn: !!(sw && sw.getAttribute('aria-checked') === 'true'), items };
   })()`,
 
@@ -460,13 +570,34 @@ const JS = {
     return 'already-off';
   })()`,
 
+  // 选中模型：Radix SelectItem 只响应 pointer 事件序列（纯 .click() 不生效），这里用合成 Pointer 事件点选；
+  // 返回坐标供兜底的真实鼠标点击使用。模型名优先取 .core-model-select-model-item-name 的 title，
+  // 兼容内置模型与「通过服务商添加」的自定义模型（其菜单项文本里可能带服务商/倍率徽标）。
   pickModel: (name) => `(() => {
-    const items = [...document.querySelectorAll('.icube-model-select-portal-model-item, .core-model-select-model-item, [role="option"]')];
-    const hit = items.find((e) => String(e.innerText || '').split('\\n')[0].trim() === ${JSON.stringify(name)});
-    if (!hit) return { ok: false, found: items.map((e) => String(e.innerText || '').split('\\n')[0].trim()) };
+    const portal = document.querySelector('.icube-model-select-portal-content, .core-model-select-portal-content');
+    if (!portal) return { ok: false, reason: 'no-portal' };
+    const nameOf = (e) => {
+      const n = e.querySelector('.core-model-select-model-item-name, .icube-model-select-portal-model-item-name');
+      return String((n && (n.getAttribute('title') || n.textContent)) || String(e.innerText || '').split('\\n')[0] || '').trim();
+    };
+    const items = [...portal.querySelectorAll('.icube-model-select-portal-model-item, .core-model-select-model-item, [role="option"]')];
+    const hit = items.find((e) => nameOf(e) === ${JSON.stringify(name)});
+    if (!hit) return { ok: false, reason: 'not-found', found: items.map(nameOf) };
     try { hit.scrollIntoView({ block: 'nearest' }); } catch {}
     const r = hit.getBoundingClientRect();
-    return { ok: true, x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+    const fire = (el, type) => {
+      const Ctor = /^pointer/.test(type) ? PointerEvent : MouseEvent;
+      el.dispatchEvent(new Ctor(type, {
+        bubbles: true, cancelable: true, composed: true, view: window, button: 0,
+        buttons: /down|move/.test(type) ? 1 : 0, clientX: cx, clientY: cy,
+        pointerId: 1, pointerType: 'mouse', isPrimary: true,
+      }));
+    };
+    fire(hit, 'pointerover'); fire(hit, 'pointermove');
+    fire(hit, 'pointerdown'); fire(hit, 'mousedown');
+    fire(hit, 'pointerup'); fire(hit, 'mouseup'); fire(hit, 'click');
+    return { ok: true, x: cx, y: cy, synthetic: true };
   })()`,
 };
 
@@ -509,25 +640,35 @@ async function refreshModelsFromUI() {
   try {
     const st = await getState();
     if (!st.hasInput) return;
-    const focusRes = await openModelMenu();
-    if (focusRes !== 'opened') return;
-    let menu = null;
-    for (let i = 0; i < 8; i++) {
-      await sleep(250);
-      menu = await ev(JS.modelMenuState);
-      if (menu && menu.open) break;
+    const ui = await getUiState();
+    if (!ui || !ui.hasTrigger) return;
+    if (ui.settings || ui.modal) {
+      // 用户正在「模型管理 / 添加模型（通过服务商添加）」页面或弹窗：静默跳过，不打开模型菜单、不点击任何东西
+      logErr('refreshModels: Trae CN 处于设置/模型管理页面，跳过模型列表刷新（不干扰服务商/自定义模型配置）');
+      return;
     }
-    if (!menu || !menu.open) return;
+    const openRes = await openModelMenu();
+    if (openRes !== 'opened' && openRes !== 'already-open') { logErr('refreshModels: menu open failed:', openRes); return; }
+    const menu = await waitMenuOpen(1200);
+    if (!menu || !menu.open) { logErr('refreshModels: menu did not open'); return; }
     const enabled = (menu.items || []).filter((x) => x && x.name && !x.disabled);
     if (enabled.length) {
       const byName = new Map(STATIC_MODELS.map((m) => [m.modelId, m]));
-      MODELS = enabled.map((x) => byName.get(x.name) || { modelId: x.name, name: x.name, description: 'Trae CN 桌面端 SOLO 界面模型' });
-      logErr(`模型列表已从界面刷新：${MODELS.length} 个可用`);
+      MODELS = enabled.map((x) => {
+        const base = byName.get(x.name);
+        if (base) return base;
+        // 通过服务商（供应商）添加的自定义模型：菜单里属于「自定义模型/高级模型/超级模型」等分组，
+        // 同样纳入 T3 可选模型列表（description 标注分组，便于在 T3 里区分）。
+        const grp = x.group && !/内置/.test(x.group) ? ` · ${x.group}` : '';
+        return { modelId: x.name, name: x.name, description: `Trae CN 桌面端 SOLO 界面模型${grp}` };
+      });
+      const customCount = MODELS.filter((m) => !byName.has(m.modelId)).length;
+      logErr(`模型列表已从界面刷新：${MODELS.length} 个可用` + (customCount ? `（含自定义/服务商模型 ${customCount} 个）` : ''));
     }
-    await keyPress('Escape', 'Escape', 27).catch(() => {});
+    await closeModelMenu();
   } catch (e) {
     logErr('refreshModels:', e?.message || String(e));
-    await keyPress('Escape', 'Escape', 27).catch(() => {});
+    await closeModelMenu();
   }
 }
 
@@ -538,14 +679,12 @@ async function ensureModel(want) {
   const cur = String(st0.modelText || '').trim();
   if (cur === target.modelId) return { ok: true, current: cur };
   try {
-    const focusRes = await openModelMenu();
-    if (focusRes !== 'opened') { logErr('model switch: focus failed', focusRes); return { ok: false, reason: 'focus' }; }
-    let menu = null;
-    for (let i = 0; i < 8; i++) {
-      await sleep(250);
-      menu = await ev(JS.modelMenuState);
-      if (menu && menu.open) break;
-    }
+    const ui = await getUiState();
+    if (!ui || !ui.hasTrigger) { logErr('model switch: no model trigger'); return { ok: false, reason: 'no-trigger' }; }
+    if (ui.settings || ui.modal) { logErr('model switch: Trae CN 处于设置/模型管理页面'); return { ok: false, reason: 'settings' }; }
+    const openRes = await openModelMenu();
+    if (openRes !== 'opened' && openRes !== 'already-open') { logErr('model switch: menu open failed:', openRes); return { ok: false, reason: 'menu' }; }
+    const menu = await waitMenuOpen(1500);
     if (!menu || !menu.open) { logErr('model switch: menu did not open'); return { ok: false, reason: 'menu' }; }
     if (menu.autoOn) {
       await ev(JS.autoOff);
@@ -556,10 +695,19 @@ async function ensureModel(want) {
       logErr('model switch: option not found', JSON.stringify(pick && pick.found));
       return { ok: false, reason: 'not-found' };
     }
-    await clickAt(pick.x, pick.y);
-    await sleep(700);
-    const st = await getState();
-    const now = String(st.modelText || '').trim();
+    await sleep(800);
+    let st = await getState();
+    let now = String(st.modelText || '').trim();
+    if (now !== target.modelId && pick.x && pick.y) {
+      // 兜底：合成事件未生效时再用真实鼠标点选（仅当对话界面确实可见、未被遮挡）
+      const ui2 = await getUiState();
+      if (ui2 && ui2.chatVisible) {
+        await clickAt(pick.x, pick.y);
+        await sleep(800);
+        st = await getState();
+        now = String(st.modelText || '').trim();
+      }
+    }
     if (now !== target.modelId) {
       logErr('model switch: verify failed, current =', now);
       return { ok: false, reason: 'verify', current: now };
@@ -569,10 +717,7 @@ async function ensureModel(want) {
     logErr('model switch error:', e?.message || String(e));
     return { ok: false, reason: 'error' };
   } finally {
-    try {
-      const menu = await ev(JS.modelMenuState);
-      if (menu && menu.open) await keyPress('Escape', 'Escape', 27);
-    } catch {}
+    await closeModelMenu();
   }
 }
 
@@ -618,14 +763,18 @@ let uiTaskOwner = null;
 
 async function runPrompt(session, text) {
   session.aborted = false;
-  await ev(JS.closePopups).catch(() => {});
 
-  // 0) 登录校验
+  // 0) 登录校验 / 设置页保护（先判断，避免 closePopups 误关用户的「添加模型」弹窗）
   const st0 = await getState();
   if (st0.loggedIn !== null && String(st0.loggedIn) !== 'true') {
     throw new Error('Trae CN 桌面端未登录：请先在 Trae CN 窗口登录账号，然后重试。');
   }
   if (!st0.hasInput) throw new Error('Trae CN 页面未就绪（找不到输入框），请确认桌面端已登录并处于 SOLO 模式。');
+  if (st0.settingsOpen) {
+    // 用户正在 Trae CN 里配置模型（模型管理 / 添加模型 / 通过服务商添加 / 自定义模型）：绝不操作设置页
+    throw new Error('Trae CN 桌面端当前停留在「设置/模型管理/添加模型」页面（或弹窗）。桥接不会在设置页上操作，请先在 Trae CN 里返回对话界面，再重试。');
+  }
+  await ev(JS.closePopups).catch(() => {});
 
   // 1) 会话与 UI 任务绑定：同一会话续聊同一任务；新会话先点“新任务”
   if (uiTaskOwner !== session.id) {
@@ -646,7 +795,9 @@ async function runPrompt(session, text) {
       const cur = String(st.modelText || '').trim() || '未知';
       const why = mr.reason === 'unavailable'
         ? '该模型在当前 Trae CN 账号下不可用（受限模型需 Lite/Pro/Pro+/Ultra/Express 会员解锁）'
-        : `界面切换失败（当前界面模型：${cur}）`;
+        : mr.reason === 'settings'
+          ? 'Trae CN 当前停留在「设置/模型管理/添加模型」页面，请先返回对话界面'
+          : `界面切换失败（当前界面模型：${cur}）`;
       throw new Error(`无法切换到模型 ${session.modelId}：${why}。请在 T3 里改选可用模型后重试。`);
     }
   }
@@ -774,7 +925,7 @@ async function handleRequest(msg) {
       case 'initialize':
         reply(id, {
           protocolVersion: 1,
-          agentInfo: { name: 'Trae CN (via T3 UI bridge)', version: '1.0.0' },
+          agentInfo: { name: 'Trae CN (via T3 UI bridge)', version: '1.1.0' },
           agentCapabilities: {
             loadSession: false,
             promptCapabilities: { text: true, image: false, audio: false, embeddedContext: true },
